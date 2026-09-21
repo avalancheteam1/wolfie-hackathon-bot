@@ -1,0 +1,214 @@
+{
+  "id": "ethrome-2026",
+  "name": "ETHRome 2026",
+  "aliases": [
+    "ethrome",
+    "eth rome"
+  ],
+  "year": 2026,
+  "starts": "2026-09-11T16:00:00+02:00",
+  "ends": "2026-09-13T16:00:00+02:00",
+  "timezone": "Europe/Rome",
+  "public": {
+    "scope": "Avalanche and Team1 tracks only",
+    "event_url": "https://build.avax.network/events/73a939b1-6d35-4847-9388-320024638249",
+    "venue": "Urbe Hub, Largo Dino Frisullo snc, Testaccio, Rome",
+    "event_submission_deadline": "2026-09-13T10:00:00+02:00",
+    "deadline_note": "Confirmed by the Team1 organizer: submit by Sunday September 13, 2026 at 10:00 Europe/Rome. This is authoritative even if another page displays a different time.",
+    "tracks_status": "Published in the official ETHRome 2026 Hacker Manual; verified September 10, 2026.",
+    "submission": "Team1 submission page:\nhttps://build.avax.network/events/73a939b1-6d35-4847-9388-320024638249\n\nSign up for a Builder Hub account and sign in, then open the event and choose Submit Your Project (or Edit project / Edit submission if you already have one).\n1. General: project name, short/full descriptions, exactly one Team1 track, and your team. Invite teammates by email if needed.\n2. Technical: how it is made, tech stack, public GitHub repo and demo/presentation links. Disclose pre-existing work and what you built during ETHRome.\n3. Media: logo, cover, screenshots and video fields are available. The form marks these optional, but ETHRome's separate video requirement still applies.\nClick Final Submit and check for the event-page confirmation “Your project is submitted!”. Save & Continue Later is for returning to your work, not proof of final submission. The percentage alone is not proof either.\n\nConfirmed deadline: Sunday September 13, 2026 at 10:00 Europe/Rome.\nThe ETHRome manual also requires its general Google Form, selecting Team1 and one track; its link is still unpublished. Do not assume Builder Hub replaces that step:\nhttps://www.ethrome.org/hackermanual/submissions.html\n\nA Builder Hub account and sign-in are required to access the event. If you see 404 while signed out, sign in and reopen the link. Telling Wolfie about a project does not submit it.",
+    "mentor": "Team1 mentors at ETHRome: Jaack (@ijaack94), Cactusoda and Daniele — mentoring on project scope and the Fuji user flow. Ask in the Team One / Avalanche topic of the ETHRome group for current availability.",
+    "verified_at": "2026-09-10",
+    "tracks": [
+      {
+        "name": "Stablecoins That Do Real Work",
+        "pool_usd": 600,
+        "prizes_usd": [
+          400,
+          200
+        ],
+        "requirements": "Demonstrate a useful stablecoin flow: payments, payroll, treasury, savings, yield/risk UX, cross-chain onboarding or automated settlement. Generic swap interfaces do not qualify."
+      },
+      {
+        "name": "Tokenized Assets: Rules to Settlement",
+        "pool_usd": 400,
+        "prizes_usd": [
+          300,
+          100
+        ],
+        "requirements": "Demonstrate an asset rule, eligibility or transfer policy plus settlement/payment logic using test assets. A dashboard without an end-to-end onchain flow does not qualify."
+      }
+    ],
+    "total_usd": 1000,
+    "requirements": [
+      "Public repository and clear run/deploy instructions",
+      "Working demo presented at ETHRome",
+      "Fuji deployment, transaction or live test environment",
+      "Explain the user problem, architecture and Avalanche component",
+      "Original hackathon work compliant with ETHRome rules",
+      "One submission per project, entering one track only"
+    ],
+    "judging": {
+      "quality": "1–5",
+      "innovation": "1–5",
+      "impact": "1–5",
+      "final_score": "1–5, in 0.5 increments",
+      "verdict": "Top / Strong / Maybe / Weak / Reject"
+    },
+    "bounty_source": "https://www.ethrome.org/hackermanual/prizes.html",
+    "submission_source": "https://build.avax.network/events/73a939b1-6d35-4847-9388-320024638249#submission",
+    "submission_checklist": [
+      "Team and member names",
+      "Responsive team leader Telegram contact",
+      "Project name and short description",
+      "One-line explanation",
+      "Select Team1 bounty and exactly one Team1 track",
+      "Public repository with README and run/deploy instructions, kept public for four weeks",
+      "Accessible demo video, maximum three minutes",
+      "Contract addresses where applicable",
+      "Disclose pre-existing work and the work done during the hackathon",
+      "Complete the Team1 Builder Hub submission via Final Submit and check the submitted confirmation; also follow ETHRome general submission instructions."
+    ],
+    "network": "Avalanche Fuji C-Chain with test assets. Mainnet, a custom L1, an audit and real user funds are not required.",
+    "faucet": {
+      "enabled": true,
+      "drop_avax": "0.1",
+      "global_cap_avax": "5",
+      "policy": "Drops open only while a live Builder Hub event is running. One confirmed or uncertain drop per Telegram user and destination address per Builder Hub event; 5 AVAX total across all participants and events."
+    },
+    "judging_enhancements": "Interoperability, token transfer, privacy and policy features are optional project ideas, not additional requirements or guaranteed tie-break bonuses. Projects are evaluated with the Builder Hub judging method.",
+    "workshop": {
+      "title": "Team1, Avalanche and builder workshop",
+      "schedule_status": "Published in the Team1 workshop deck v8 (September 11, 2026). See the event schedule field for the day-level times.",
+      "learning_path": "Team1 community and builder support; Avalanche Academy Fundamentals; Builder Hub Primary Network and network settings; C-Chain versus custom L1s; deploy a demo ERC-20 on Fuji; optional Interchain Messaging and L1 lab; gas versus ERC-20 balances.",
+      "lesson_url": "https://build.avax.network/academy/avalanche-l1/l1-native-tokenomics/01-tokens-fundamentals/06-deploy-erc20",
+      "setup": [
+        "Install Core from the official website, use a dedicated test wallet and secure its recovery method.",
+        "Enable Testnet Mode and select Avalanche Fuji C-Chain (43113).",
+        "Connect to the Builder Hub faucet and request test AVAX for gas. Use /faucet for the Core coupon.",
+        "Keep two disposable test accounts you control. Never share a seed phrase or private key with Wolfie."
+      ],
+      "exercise": [
+        "Follow the linked Academy lesson to deploy a demo ERC-20 from account A; approve the transaction in your wallet.",
+        "Save the contract address and deployment transaction hash; import that contract as a custom token in Core.",
+        "Send a small amount, such as 1 demo token, from account A to test account B.",
+        "Open the Fuji explorer and check transaction success, token contract, recipient and resulting balance changes."
+      ],
+      "common_blockers": {
+        "wrong_network": "Switch to Fuji C-Chain, chain ID 43113.",
+        "no_gas": "Test AVAX pays gas; holding a demo ERC-20 does not cover transaction fees.",
+        "token_missing": "Import the correct ERC-20 contract address on the correct network.",
+        "wrong_amount": "Check the token decimals and display-unit conversion.",
+        "ui_says_success": "Verify the receipt and resulting state; a success banner alone is insufficient."
+      },
+      "limits": "The demo token has no monetary value and is not a backed stablecoin. A token deployment, simple transfer or Counter contract alone does not satisfy either bounty. Wolfie can guide and debug but cannot deploy or verify transactions itself.",
+      "resources": {
+        "fundamentals": "https://build.avax.network/academy/avalanche-l1/avalanche-fundamentals",
+        "network_settings": "https://build.avax.network/docs/primary-network",
+        "interchain_messaging": "https://build.avax.network/academy/avalanche-l1/interchain-messaging",
+        "explorer": "https://explorer-test.avax.network/c-chain",
+        "solidity_docs": "https://docs.soliditylang.org/en/latest/contracts.html",
+        "foundry_docs": "https://getfoundry.sh/introduction/getting-started/",
+        "builder_console": "https://build.avax.network/console/layer-1/create/create-chain",
+        "team1": "https://go.team1.network/italy-core"
+      },
+      "workshop_route": [
+        "Team1 and the ETHRome challenge.",
+        "Avalanche architecture.",
+        "Core, Fuji and a first contract with Foundry.",
+        "Bounty requirements and the optional Avalanche L1 lab."
+      ]
+    },
+    "project_coaching": {
+      "examples_are_optional": true,
+      "stablecoin_example": "Contractor payroll: choose payees, send test tokens and show payment receipts, with useful workflow logic and a clear interface.",
+      "tokenized_asset_example": "Tokenized invoice lifecycle: define eligibility and transfer rules, then connect the asset to a test payment or settlement.",
+      "demo_rehearsal": [
+        "Explain the user and problem.",
+        "Show the complete user action and its onchain result.",
+        "Explain the Avalanche component and show the repo and demo."
+      ],
+      "demo_timing_note": "A two-minute rehearsal is workshop coaching, not an additional eligibility rule. The official submitted video limit remains three minutes.",
+      "guidance_status": "Examples and debugging guidance adapted from the prepared Team1 workshop; use the current bounty requirements and organizer-confirmed Builder Hub judging method.",
+      "demo_counts": "Rehearse a two-minute demo; the official ETHRome submitted video may be up to three minutes."
+    },
+    "ai_builder_resource": {
+      "name": "Experiential Labs — DeepSeek API access for AI features",
+      "url": "https://platform.experientiallabs.ai/models",
+      "mention_when": "Mention this optional resource when a participant asks about free AI tokens, DeepSeek, LLM APIs or adding AI to their Avalanche hackathon project.",
+      "verified_at": "2026-09-11",
+      "offer_status": "The live public catalog currently labels DeepSeek V4 Flash (deepseek-v4-flash) Free, as a promotion with its paid list price shown as $0.042/$0.085 per million input/output tokens. It is a promotion, not a permanent guarantee, and its free route is slower than the paid routes. Check the current quota and eligibility in your own account; do not promise unlimited or permanently free usage.",
+      "v41_status": "DeepSeek V4.1 Flash (deepseek-v4.1-flash) currently shows a paid Experiential credits route on its live model page. It is the faster, paid option; earlier free promotional pricing must not be presented as currently guaranteed.",
+      "free_model_url": "https://platform.experientiallabs.ai/models/deepseek-v4-flash",
+      "v41_model_url": "https://platform.experientiallabs.ai/models/deepseek-v4.1-flash",
+      "setup": "Sign up on Experiential, review current free-tier conditions, create your own API key, and use the OpenAI-compatible base URL https://api.experientiallabs.ai/v1 with the exact model ID you selected. Keep the key on your backend in EXPLABS_API_KEY; never paste it into Wolfie, group chat or client-side code.",
+      "billing_note": "Free allowance and paid credit routes are separate. Review credit overflow and spending limits before use. Participants use their own account; Wolfie does not distribute its API key or credits.",
+      "scope_note": "An optional third-party building resource, not an ETHRome/Team1 sponsor, bounty requirement or prize. Wolfie can explain setup in DMs."
+    },
+    "general_event_url": "https://www.ethrome.org/",
+    "event_submission_source": "https://www.ethrome.org/hackermanual/submissions.html",
+    "builder_hub_submission_deadline": "2026-09-13T10:00:00+02:00",
+    "track_submission_note": "Team1 project page and submission:\nhttps://build.avax.network/events/73a939b1-6d35-4847-9388-320024638249\nSign up for a Builder Hub account and sign in to access the event. Submit by Sunday September 13 at 10:00 Europe/Rome. Use /submit for the form and required steps.",
+    "builder_hub_submission": {
+      "verified_at": "2026-09-10",
+      "access_status": "Participants must sign up for a Builder Hub account and sign in to access the event, confirmed by the organizer on September 10.",
+      "steps": [
+        {
+          "name": "General Section",
+          "required": [
+            "Project Name",
+            "Short Description",
+            "Full Description",
+            "Tracks (choose exactly one Team1 track)"
+          ],
+          "other": [
+            "Website and Socials are optional.",
+            "Team & Collaboration: Invite Team Member accepts email addresses; press Enter after each, then Send Invitation. Sending an invitation is a separate action.",
+            "Team list shows role and confirmation status. Sharing project information with Avalanche Team1 for outreach is a separate consent choice."
+          ]
+        },
+        {
+          "name": "Technical Details",
+          "required": [
+            "How it is made",
+            "Tech stack selection",
+            "Public GitHub Repository",
+            "Demo and Other Links"
+          ],
+          "other": [
+            "Commit each URL with space, Enter or Tab.",
+            "Disclose whether the project is based on a pre-existing idea and identify hackathon contributions.",
+            "Generic form guidance mentions Figma for design-only projects; this does not waive Team1 requirements for a working demo and Avalanche integration."
+          ]
+        },
+        {
+          "name": "Visual Identity & Media",
+          "form_optional": [
+            "Project Logo: PNG/JPG/SVG, recommended 512x512, max 1 MB.",
+            "Cover Image: PNG/JPG/SVG, recommended 840x300, max 2 MB.",
+            "Up to five screenshots: PNG/JPG/SVG, max 2 MB each.",
+            "Demo Video: public YouTube/Vimeo link, minimum 720p, clear audio and no background music."
+          ],
+          "rule_note": "These fields are marked optional in the generic form. ETHRome separately requires a publicly accessible demo video up to three minutes; the event page also asks for pitch slides, which can go in Demo and Other Links."
+        }
+      ],
+      "completion": "Final Submit is on step 3; Save & Continue Later is also available. Check the event page for Your project is submitted! and Edit submission. The form percentage can remain below 100 when optional fields are blank and is not the authoritative status.",
+      "support": "The event page links to the public Avalanche Academy community: https://t.me/avalancheacademy."
+    },
+    "judging_note": "Use the Builder Hub judging method, confirmed by the Team1 organizer on September 10. The previous percentage-weighted rubric is superseded. Do not infer a weighted formula or automatic average for the final score.",
+    "schedule": {
+      "status": "Published in the Team1 workshop deck (v8, September 11, 2026). All times Europe/Rome.",
+      "friday": "11 September: 18:30 opening · 19:00–20:00 sponsor workshops.",
+      "saturday": "12 September: build, test and get mentor feedback.",
+      "sunday": "13 September: 10:00 event submissions · 10:30 judging · 15:00 closing and awards.",
+      "note": "The ETHRome general submission deadline is 10:00 on Sunday. Team1 judging and the closing ceremony follow during the day."
+    },
+    "mentor_names": [
+      "Jaack (@ijaack94)",
+      "Cactusoda",
+      "Daniele"
+    ],
+    "mentor_focus": "Project scope and the Fuji user flow."
+  },
+  "draft": {}
+}

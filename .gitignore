@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+node_modules/
+*.pyc
+.ruff_cache/
+.mypy_cache/
+state/
+knowledge/snapshot.json
+knowledge/refresh-report.json
+*.log

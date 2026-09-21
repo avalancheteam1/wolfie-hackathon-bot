@@ -1,0 +1,198 @@
+import json
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+
+class CoreTests(unittest.TestCase):
+    def test_only_one_connection_can_claim_a_new_topic_card(self):
+        def claim(_):
+            from wolfie.core import Store
+            store = Store(self.path)
+            try:
+                return store.claim_card(-100, 23, '/tracks', 'digest')['action']
+            finally:
+                store.close()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            actions = list(pool.map(claim, range(2)))
+        self.assertCountEqual(actions, ['send', 'pending'])
+
+    def test_topic_cards_are_scoped_to_group_and_topic(self):
+        for chat, topic in [(-100, 23), (-100, 24), (-200, 23)]:
+            self.assertEqual(self.store.claim_card(chat, topic, '/tracks', 'digest')['action'], 'send')
+
+    def test_pending_card_survives_restart(self):
+        self.store.claim_card(-100, 23, '/tracks', 'digest')
+        other = type(self.store)(self.path)
+        self.addCleanup(other.close)
+        self.assertEqual(other.claim_card(-100, 23, '/tracks', 'digest')['action'], 'pending')
+
+    def setUp(self):
+        from wolfie.core import Catalog, Store
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / 'state.sqlite'
+        self.store = Store(self.path)
+        self.addCleanup(self.store.close)
+        self.catalog = Catalog(Path(__file__).resolve().parents[1] / 'events')
+
+    def test_title_match_is_edition_aware(self):
+        self.assertEqual(self.catalog.match('Team1 @ ETHRome 2026 Builders')['id'], 'ethrome-2026')
+        self.assertEqual(self.catalog.match('ETHRome 🇮🇹')['id'], 'ethrome-2026')
+        self.assertIsNone(self.catalog.match('ETHRome 2025'))
+        self.assertIsNone(self.catalog.match('NotETHRome 2026'))
+        self.assertIsNone(self.catalog.match('ETHRome 2025 and 2026'))
+
+    def test_draft_fields_do_not_enter_public_context(self):
+        self.catalog.events['ethrome-2026']['draft']['private_note'] = 'internal staffing discussion'
+        event = self.catalog.public('ethrome-2026')
+        self.assertNotIn('internal staffing discussion', json.dumps(event))
+        self.assertNotIn('payout', event)
+
+    def test_binding_survives_restart(self):
+        self.store.bind(-100, 23, 'ethrome-2026')
+        another = type(self.store)(self.path)
+        self.addCleanup(another.close)
+        self.assertEqual(another.binding(-100)['topic'], 23)
+
+    def test_budget_cannot_be_reserved_twice_or_exceed_cap(self):
+        from wolfie.core import BudgetExceeded
+        self.assertTrue(self.store.reserve('1', 'ethrome-2026', 4, 30_000_000, user_cap=50_000_000))
+        self.assertFalse(self.store.reserve('1', 'ethrome-2026', 4, 30_000_000, user_cap=50_000_000))
+        with self.assertRaises(BudgetExceeded):
+            self.store.reserve('2', 'ethrome-2026', 5, 20_000_001, user_cap=50_000_000)
+        self.assertTrue(self.store.reserve('3', 'ethrome-2026', 5, 20_000_000, user_cap=50_000_000))
+
+    def test_concurrent_connections_cannot_overspend(self):
+        def reserve(n):
+            from wolfie.core import BudgetExceeded, Store
+            db = Store(self.path)
+            try:
+                return db.reserve(str(n), 'ethrome-2026', n, 30_000_000, user_cap=50_000_000)
+            except BudgetExceeded:
+                return False
+            finally:
+                db.close()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(reserve, [1, 2]))
+        self.assertEqual(sum(results), 1)
+        self.assertEqual(self.store.budget()['committed_micro'], 30_000_000)
+
+    def test_unknown_outcome_remains_reserved_after_restart(self):
+        self.store.reserve('uncertain', 'ethrome-2026', 1, 1000)
+        another = type(self.store)(self.path)
+        self.addCleanup(another.close)
+        self.assertEqual(another.budget()['reserved_micro'], 1000)
+
+    def test_settlement_releases_difference_and_overrun_latches(self):
+        from wolfie.core import BudgetExceeded
+        self.store.reserve('1', 'ethrome-2026', 1, 1000)
+        self.store.settle('1', 400)
+        self.assertEqual(self.store.budget()['committed_micro'], 400)
+        self.store.reserve('2', 'ethrome-2026', 1, 100)
+        self.store.settle('2', 200)
+        with self.assertRaises(BudgetExceeded):
+            self.store.reserve('3', 'ethrome-2026', 1, 1)
+
+    def test_user_cap_and_rate_limit_include_reserved_calls(self):
+        from wolfie.core import BudgetExceeded
+        self.store.reserve('a', 'ethrome-2026', 1, 2_900_000)
+        with self.assertRaises(BudgetExceeded):
+            self.store.reserve('b', 'ethrome-2026', 1, 100_001)
+        for n in range(5):
+            self.store.reserve(str(n), 'ethrome-2026', 2, 1)
+        with self.assertRaises(BudgetExceeded):
+            self.store.reserve('sixth', 'ethrome-2026', 2, 1)
+
+    def test_history_isolated_and_forget_does_not_reset_budget(self):
+        a = 'ethrome-2026:-100:1:private'
+        b = 'ethrome-2026:-100:2:private'
+        self.store.remember(a, 1, 'user', 'my secret project')
+        self.store.remember(b, 2, 'user', 'other project')
+        self.assertEqual(self.store.history(a)[0]['content'], 'my secret project')
+        self.assertEqual(len(self.store.history(b)), 1)
+        self.store.reserve('paid', 'ethrome-2026', 1, 100)
+        self.store.forget(1)
+        self.assertEqual(self.store.history(a), [])
+        self.assertEqual(len(self.store.history(b)), 1)
+        self.assertEqual(self.store.budget()['committed_micro'], 100)
+
+    def test_update_claim_is_durable(self):
+        self.assertTrue(self.store.claim(123))
+        self.assertFalse(self.store.claim(123))
+        self.assertEqual(self.store.offset(), 124)
+
+    def test_settlement_keeps_receipt_without_conversation_content(self):
+        self.store.reserve('receipt-test', 'ethrome-2026', 1, 1000)
+        self.store.settle('receipt-test', 0, receipt={'response_id': 'resp_1',
+            'model': 'deepseek-v4-flash', 'input_tokens': 100, 'output_tokens': 20,
+            'text': 'Do not persist this private answer in receipts'})
+        row = self.store.db.execute('SELECT data FROM receipts WHERE id=?', ('receipt-test',)).fetchone()
+        data = json.loads(row['data'])
+        self.assertEqual(data['response_id'], 'resp_1')
+        self.assertNotIn('text', data)
+
+    def test_faucet_reservation_is_unique_per_event_user_and_address(self):
+        address = '0x' + 'ab' * 20
+        claim = self.store.reserve_faucet('drop-1', 'ethrome-2026', 1, address,
+                                          100_000_000_000_000_000,
+                                          5_000_000_000_000_000_000)
+        self.assertEqual(claim['action'], 'send')
+        duplicate_user = self.store.reserve_faucet('drop-2', 'ethrome-2026', 1,
+                                                    '0x' + '2' * 40,
+                                                    100_000_000_000_000_000,
+                                                    5_000_000_000_000_000_000)
+        duplicate_address = self.store.reserve_faucet('drop-3', 'ethrome-2026', 2,
+                                                       address.upper().replace('0X', '0x'),
+                                                       100_000_000_000_000_000,
+                                                       5_000_000_000_000_000_000)
+        self.assertEqual(duplicate_user['action'], 'existing')
+        self.assertEqual(duplicate_address['action'], 'existing')
+
+    def test_faucet_cap_counts_all_events_and_all_committed_states(self):
+        from wolfie.core import FaucetLimit
+        for n, status in enumerate(('reserved', 'uncertain', 'confirmed'), 1):
+            request = f'drop-{n}'
+            self.store.reserve_faucet(request, f'event-{n}', n, '0x' + str(n) * 40, 10**18, 5 * 10**18)
+            if status == 'uncertain':
+                self.store.mark_faucet_uncertain(request)
+            elif status == 'confirmed':
+                self.store.confirm_faucet(request, '0x' + 'a' * 64)
+        other = type(self.store)(self.path)
+        self.addCleanup(other.close)
+        other.reserve_faucet('boundary', 'new-event', 4, '0x' + '4' * 40, 2 * 10**18, 5 * 10**18)
+        with self.assertRaises(FaucetLimit):
+            other.reserve_faucet('over', 'another-event', 5, '0x' + '5' * 40, 1, 5 * 10**18)
+
+    def test_concurrent_different_events_cannot_overrun_faucet_cap(self):
+        from wolfie.core import FaucetLimit, Store
+        def reserve(n):
+            db = Store(self.path)
+            try:
+                db.reserve_faucet(f'request-{n}', f'event-{n}', n, f'0x{n:040x}', 3 * 10**18, 5 * 10**18)
+                return True
+            except FaucetLimit:
+                return False
+            finally:
+                db.close()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sum(pool.map(reserve, (1, 2))), 1)
+
+    def test_uncertain_faucet_drop_survives_restart_and_blocks_replay(self):
+        address = '0x' + '1' * 40
+        self.store.reserve_faucet('drop-1', 'ethrome-2026', 1, address,
+                                  100_000_000_000_000_000,
+                                  5_000_000_000_000_000_000)
+        self.store.mark_faucet_uncertain('drop-1')
+        another = type(self.store)(self.path)
+        self.addCleanup(another.close)
+        claim = another.reserve_faucet('drop-2', 'ethrome-2026', 1, address,
+                                       100_000_000_000_000_000,
+                                       5_000_000_000_000_000_000)
+        self.assertEqual(claim['action'], 'existing')
+        self.assertEqual(claim['status'], 'uncertain')
+
+
+if __name__ == '__main__':
+    unittest.main()

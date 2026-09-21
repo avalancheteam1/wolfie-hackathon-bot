@@ -1,0 +1,16 @@
+[
+  {
+    "url": "https://build.avax.network/docs/primary-network",
+    "title": "Fuji C-Chain RPC, chain ID, gas currency and network settings",
+    "text": "For Avalanche Fuji C-Chain development: chain ID 43113 (hex 0xA869), native gas currency test AVAX, RPC https://api.avax-test.network/ext/bc/C/rpc and explorer https://explorer-test.avax.network/c-chain . Fuji is a test network. Mainnet C-Chain is chain ID 43114, with real AVAX; do not confuse these networks. Test AVAX pays transaction gas; it is separate from any test ERC-20 token your application deploys. These network settings were verified from Builder Hub on September 10, 2026.",
+    "fetched_at": "2026-09-10T00:00:00+00:00",
+    "curated": true
+  },
+  {
+    "url": "https://build.avax.network/academy/avalanche-l1/avalanche-fundamentals/04-creating-an-l1/02a-claim-testnet-tokens",
+    "title": "Get Fuji test AVAX: Core faucet coupon avalanche-academy",
+    "text": "Get Fuji test AVAX at https://core.app/tools/testnet-faucet/ using coupon avalanche-academy. Use the appropriate Fuji chain and your C-Chain 0x address for an EVM deployment. Academy also documents a Builder Hub account route that supplies test tokens to a connected wallet without coupons. The documentation lists avalanche-academy25 as an alternative coupon. Actual redemption, faucet balance and account limits must be checked in Core; Wolfie cannot redeem or guarantee a transfer. Verified from Academy documentation September 10, 2026.",
+    "fetched_at": "2026-09-10T00:00:00+00:00",
+    "curated": true
+  }
+]

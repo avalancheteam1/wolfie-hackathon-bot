@@ -1,0 +1,20 @@
+services:
+  wolfie:
+    build: .
+    restart: unless-stopped
+    env_file: .env.local
+    environment:
+      WOLFIE_STATE_DIR: /app/state
+    volumes:
+      - wolfie-state:/app/state
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 384m
+    stop_grace_period: 55s
+volumes:
+  wolfie-state:

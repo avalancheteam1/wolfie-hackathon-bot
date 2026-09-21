@@ -1,0 +1,81 @@
+# Wolfie
+
+An Avalanche/Team1 hackathon companion for Telegram, with dynamic event selection, private coding help, documentation lookup and bounded Fuji test-AVAX distribution.
+
+![Wolfie](assets/avatar/wolfie-pfp-team1.png)
+
+## What it does
+
+- Reads active public hackathons from [Avalanche Builder Hub](https://build.avax.network/events).
+- Automatically uses the sole active hackathon; asks each participant to choose when several are running. `/events` changes the choice.
+- Remembers each participant's choice across their group and linked DMs. Tracks, submission guidance, conversation history and faucet eligibility follow that event.
+- Responds to explicit commands, buttons and exact bot mentions in approved group topics. Ordinary untagged group messages are ignored.
+- Provides coding help through DeepSeek V4 Flash on Experiential Labs, with a persistent $50 model budget and per-user limits.
+- Offers one 0.1 Fuji AVAX drop per user and destination address per hackathon, with a **5 AVAX cumulative cap across every participant and event**.
+
+The public calendar is cached for 60 seconds. Each request checks timezone-aware start/end dates. Expired choices are cleared; calendar failures pause event-specific help and token distribution. Selection is self-declared participation, not proof of event registration.
+
+## Setup
+
+The companion uses Python 3.12+ and the standard library. Optional token distribution uses Node.js, Evalanche and a dedicated macOS Keychain wallet. Create your own Telegram bot with BotFather and your own Experiential Labs account.
+
+```sh
+cp .env.example .env.local
+chmod 600 .env.local
+# Fill .env.local with your dedicated credentials and actual Telegram IDs.
+python3 -m wolfie doctor
+python3 -m wolfie refresh --limit 600
+python3 -m wolfie configure-bot
+python3 -m wolfie run
+```
+
+Set `TELEGRAM_EXPECTED_BOT_ID`, `WOLFIE_ALLOWED_CHAT_IDS` and `WOLFIE_OPERATOR_IDS`. The bot's display name must be **Wolfie**. Give it minimal administrator access in the approved forum group for reliable membership checks; moderation permissions are unnecessary. A group administrator runs `/setup@your_bot_username` in the dedicated topic. Participants open private help through its generated deep link.
+
+Group/topic admission is independent of event selection. Existing event packs are optional curated public context, used only when their exact Builder Hub event URL matches the selected active hackathon. The included ETHRome pack is a historical example, not the default current event.
+
+## Optional Fuji wallet
+
+On macOS, with Node.js installed:
+
+```sh
+npm ci --ignore-scripts
+python3 -m wolfie wallet-init
+python3 -m wolfie wallet-status
+python3 -m wolfie faucet-window
+```
+
+`wallet-init` creates a dedicated credential under Keychain service `WolfieHackathonBot`, account `fuji-c-chain`. It does not fund the wallet. Use the displayed address to obtain **Fuji test tokens** from the [Core faucet](https://core.app/tools/testnet-faucet/). Never deposit mainnet assets. Private keys are not written to this repository or Python logs.
+
+The wallet is restricted to Fuji C-Chain (43113) and checks the event expiry before sending. SQLite reserves each drop before signing. Confirmed, reserved and uncertain transfers count toward the shared cap; uncertain outcomes are never retried automatically. Preserve `state/wolfie.sqlite` across restarts and host changes. Transaction fees also consume the wallet's test-AVAX balance.
+
+## Commands
+
+| Command | Purpose |
+| --- | --- |
+| `/help` | Current hackathon and available actions |
+| `/events` | Choose or change your hackathon |
+| `/tracks` | Selected event's tracks and requirements |
+| `/submit` | Selected event's submission instructions |
+| `/mentor` | Event-specific human-help information |
+| `/faucet` | Fuji setup and test-token instructions |
+| `/faucet 0xAddress` | Request a bounded drop during the selected event |
+| `/resources topic` | Search Avalanche documentation |
+| `/privacy` | Data handling |
+| `/forget` | Delete local conversations, DM association and event choice |
+
+Faucet and spending records survive `/forget` to preserve limits. Questions and selected public references are sent to the configured inference provider; review that provider's current billing and data policies. This project does not guarantee a perpetual free inference tier.
+
+## Verification and deployment
+
+```sh
+python3 -m unittest discover -s tests -q
+uvx ruff check wolfie tests
+uvx mypy --check-untyped-defs wolfie
+node --check scripts/evalanche-wallet.mjs
+```
+
+The 144-test suite covers routing, event selection, history isolation, calendar failures, expiry, concurrent spending reservations, deduplication and service clients. Tests do not send real Telegram messages or test tokens.
+
+Run exactly one poller per database. The supplied Docker Compose deployment supports the companion, but the optional signer requires the host's macOS Keychain and is unavailable in the Linux container. Populate the documentation snapshot before building, and keep the persistent state volume when deploying updates.
+
+This public repository contains a clean source snapshot. Credentials, participant data, runtime databases, deployment receipts and private operations notes are excluded. The mascot includes Team1 branding; no rights to third-party trademarks are granted by publication.

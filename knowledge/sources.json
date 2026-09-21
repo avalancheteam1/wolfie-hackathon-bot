@@ -1,0 +1,13 @@
+{
+  "description": "Operator-controlled public sources. Refresh only these hosts; participant URLs never initiate crawling.",
+  "seeds": [
+    "https://build.avax.network/llms.txt",
+    "https://build.avax.network/academy",
+    "https://cascade.team1.network/developers",
+    "https://cascade.team1.network/faq",
+    "https://cascade.team1.network/ecosystem",
+    "https://build.avax.network/academy/avalanche-l1/avalanche-fundamentals/03-multi-chain-architecture-intro/06-setup-core",
+    "https://build.avax.network/academy/avalanche-l1/avalanche-fundamentals/04-creating-an-l1/02a-claim-testnet-tokens",
+    "https://build.avax.network/docs/primary-network"
+  ]
+}

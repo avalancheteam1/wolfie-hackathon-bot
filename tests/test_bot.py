@@ -1,0 +1,573 @@
+import json
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import Mock
+
+from wolfie.event_calendar import CalendarUnavailable, EventWindow
+
+
+class TelegramFixture:
+    """Only external Telegram operations are replaced; routing/storage remain real."""
+    def __init__(self):
+        self.sent = []
+        self.edited = []
+        self.visible = {}
+        self.next_id = 1000
+        self.members = {1: {'status': 'administrator'}, 2: {'status': 'member'}}
+
+    def member(self, chat, user):
+        return self.members.get(user, {'status': 'left'})
+
+    def send(self, chat, text, **kwargs):
+        self.sent.append({'chat': chat, 'text': text, **kwargs})
+
+    def call(self, method, payload):
+        if method == 'sendMessage':
+            self.next_id += 1
+            message = {'message_id': self.next_id, 'chat': {'id': payload['chat_id']},
+                       'message_thread_id': payload.get('message_thread_id'), 'text': payload['text']}
+            self.visible[self.next_id] = message
+            self.sent.append({'chat': payload['chat_id'], 'text': payload['text'],
+                              'topic': payload.get('message_thread_id'), 'buttons': payload.get('reply_markup')})
+            return message
+        if method == 'editMessageText':
+            message = self.visible[payload['message_id']]
+            message['text'] = payload['text']
+            self.edited.append(dict(message))
+            return message
+        return True
+
+
+class WalletFixture:
+    def __init__(self):
+        self.sent = []
+
+    def send(self, address, amount_avax, *, window_ends):
+        self.sent.append((address, amount_avax))
+        self.window_ends = window_ends
+        return {'tx_hash': '0x' + 'a' * 64, 'block_number': 123}
+
+
+class BotTests(unittest.TestCase):
+    def setUp(self):
+        from wolfie.bot import Bot
+        from wolfie.clients import ModelClient
+        from wolfie.core import Catalog, Store
+        from wolfie.knowledge import Knowledge
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = Store(Path(self.tmp.name) / 'state.sqlite')
+        self.addCleanup(self.store.close)
+        self.tg = TelegramFixture()
+        self.model = ModelClient('test-key')
+        self.prompts = []
+        def complete(payload):
+            self.prompts.append(payload)
+            return {'text': 'Try the Fuji network.', 'cost_micro': 50}
+        self.model.complete = complete
+        self.kb = Knowledge([{'url': 'https://build.avax.network/docs/primary-network',
+            'title': 'Fuji', 'text': 'Fuji uses chain ID 43113.', 'fetched_at': '2026-09-10'}])
+        self.addCleanup(self.kb.close)
+        self.bot = Bot(self.store, Catalog(Path(__file__).resolve().parents[1] / 'events'),
+                       self.kb, self.tg, self.model, {-100}, {1}, 'wolfie_test_bot')
+        self.ethrome = EventWindow('73a939b1-6d35-4847-9388-320024638249', 'ETHRome 2026',
+                                   datetime(2026, 1, 1, tzinfo=timezone.utc),
+                                   datetime(2099, 1, 1, tzinfo=timezone.utc))
+        self.bot.calendar = Mock()
+        self.bot.calendar.active_windows.return_value = [self.ethrome]
+        self.counter = 0
+
+    def message(self, text, user=1, chat=-100, topic=23, title='ETHRome 2026'):
+        self.counter += 1
+        message = {'message_id': self.counter, 'from': {'id': user, 'is_bot': False},
+                   'chat': {'id': chat, 'type': 'private' if chat > 0 else 'supergroup',
+                            'title': title, 'is_forum': chat < 0}, 'text': text}
+        if topic is not None:
+            message['message_thread_id'] = topic
+        return {'update_id': self.counter, 'message': message}
+
+    def activate(self):
+        self.bot.handle(self.message('/setup'))
+        self.tg.sent.clear()
+
+    def dm(self, user=2):
+        token = self.store.binding(-100)['token']
+        self.bot.handle(self.message('/start ' + token, user=user, chat=user, topic=None))
+        self.tg.sent.clear()
+
+    def test_admin_setup_records_dynamic_topic_without_pinning_an_event(self):
+        self.bot.handle(self.message('/setup'))
+        self.assertEqual(self.store.binding(-100)['event'], 'dynamic')
+        self.assertEqual(self.store.binding(-100)['topic'], 23)
+        self.assertIn('@wolfie_test_bot', self.tg.sent[-1]['text'])
+
+    def test_group_help_explains_tag_requirement(self):
+        self.activate()
+        self.bot.handle(self.message('/help', user=2))
+        self.assertIn('@wolfie_test_bot', self.tg.sent[-1]['text'])
+
+    def test_credit_block_explains_organizer_action_and_keeps_commands_available(self):
+        from wolfie.clients import ServiceError
+        self.activate()
+        self.dm()
+        def blocked(_):
+            raise ServiceError('Service HTTP 429', code='insufficient_quota')
+        self.model.complete = blocked
+        update = self.message('Help me debug this function', user=2, chat=2, topic=None)
+        self.bot.handle(update)
+        self.assertIn('organizer', self.tg.sent[-1]['text'])
+        self.assertNotIn('try again shortly', self.tg.sent[-1]['text'])
+        count = len(self.tg.sent)
+        self.bot.handle(update)
+        self.assertEqual(len(self.tg.sent), count)
+        self.bot.handle(self.message('/faucet', user=2, chat=2, topic=None))
+        self.assertIn('avalanche-academy', self.tg.sent[-1]['text'])
+        self.assertGreater(self.store.budget()['reserved_micro'], 0)
+
+    def test_untrusted_group_and_nonadmin_cannot_activate(self):
+        for kwargs in [{'chat': -200}, {'user': 2}]:
+            self.bot.handle(self.message('/setup', **kwargs))
+        self.assertIsNone(self.store.binding(-100))
+        self.assertIsNone(self.store.binding(-200))
+
+    def test_other_topics_are_silent_even_for_mentions(self):
+        self.activate()
+        self.bot.handle(self.message('@wolfie_test_bot help me', topic=24))
+        self.assertEqual(self.tg.sent, [])
+        self.assertEqual(self.prompts, [])
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM history').fetchone()[0], 0)
+
+    def test_tagged_topic_question_uses_deepseek_and_sources(self):
+        self.activate()
+        self.bot.handle(self.message('@wolfie_test_bot What is Fuji?', user=2))
+        self.assertEqual(self.prompts[0]['model'], 'deepseek-v4-flash')
+        self.assertEqual(self.tg.sent[-1]['topic'], 23)
+        self.assertIn('https://build.avax.network/docs/primary-network', self.tg.sent[-1]['text'])
+        event_data = json.loads(self.prompts[0]['instructions'].split('EVENT_DATA:\n')[1].split('\nSOURCE_EXCERPTS:')[0])
+        self.assertNotIn('draft', event_data)
+        self.assertIn('[1] https://build.avax.network/docs/primary-network', self.tg.sent[-1]['text'])
+
+    def test_untagged_topic_question_is_silent(self):
+        self.activate()
+        self.bot.handle(self.message('What is Fuji?', user=2))
+        self.assertEqual(self.tg.sent, [])
+        self.assertEqual(self.prompts, [])
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM history').fetchone()[0], 0)
+
+    def test_dm_requires_membership_and_uses_deepseek(self):
+        self.activate()
+        self.dm()
+        self.bot.handle(self.message('Debug my contract', user=2, chat=2, topic=None))
+        self.assertEqual(self.prompts[-1]['model'], 'deepseek-v4-flash')
+        self.assertIsNone(self.tg.sent[-1]['topic'])
+        self.tg.members[2] = {'status': 'left'}
+        self.bot.handle(self.message('Another debug task', user=2, chat=2, topic=None))
+        self.assertEqual(len(self.prompts), 1)
+
+    def test_stranger_cannot_use_shared_dm_link(self):
+        self.activate()
+        self.dm(user=99)
+        self.assertIsNone(self.store.dm_binding(99))
+
+    def test_dm_history_is_not_used_in_group_or_other_users(self):
+        self.activate()
+        self.dm()
+        self.bot.handle(self.message('PrivateProjectAlpha details', user=2, chat=2, topic=None))
+        self.bot.handle(self.message('@wolfie_test_bot What is Fuji?', user=1))
+        self.assertNotIn('PrivateProjectAlpha', str(self.prompts[-1]))
+        self.bot.handle(self.message('@wolfie_test_bot What is Fuji?', user=2))
+        self.assertNotIn('PrivateProjectAlpha', str(self.prompts[-1]))
+
+    def test_tagged_debugging_in_group_directs_to_dm_without_spend(self):
+        self.activate()
+        self.bot.handle(self.message('@wolfie_test_bot ```solidity\ncontract Test {}\n```', user=2))
+        self.assertEqual(self.prompts, [])
+        self.assertIn('t.me/wolfie_test_bot?start=', str(self.tg.sent[-1]['buttons']))
+
+    def test_duplicate_update_does_not_repeat_model_or_reply(self):
+        self.activate()
+        update = self.message('@wolfie_test_bot What is Fuji?', user=2)
+        self.bot.handle(update)
+        self.bot.handle(update)
+        self.assertEqual(len(self.prompts), 1)
+        self.assertEqual(len(self.tg.sent), 1)
+
+    def test_budget_exhaustion_keeps_faucet_working(self):
+        self.activate()
+        self.store.reserve('spent', 'ethrome-2026', 99, 50_000_000, user_cap=50_000_000)
+        self.bot.handle(self.message('@wolfie_test_bot Explain Fuji', user=2))
+        self.assertEqual(self.prompts, [])
+        self.bot.handle(self.message('/faucet', user=2))
+        self.assertIn('avalanche-academy', self.tg.sent[-1]['text'])
+
+    def enable_wallet_faucet(self):
+        self.wallet = WalletFixture()
+        self.bot.wallet = self.wallet
+        self.window = EventWindow('3f8d455d-1eb5-425b-b859-4261a0ff8ad6', 'Live builder event',
+                                  datetime(2026, 1, 1, tzinfo=timezone.utc),
+                                  datetime(2099, 1, 1, tzinfo=timezone.utc))
+        self.bot.calendar = Mock()
+        self.bot.calendar.active_windows.return_value = [self.window]
+        event = self.bot.catalog.events['ethrome-2026']
+        event['public']['faucet'] = {
+            'enabled': True,
+            'drop_avax': '0.1',
+            'global_cap_avax': '5',
+        }
+
+    def test_faucet_address_sends_one_bounded_fuji_drop_with_receipt(self):
+        self.activate()
+        self.enable_wallet_faucet()
+        address = '0x' + '1' * 40
+        self.bot.handle(self.message('/faucet ' + address, user=2))
+        self.assertEqual(self.wallet.sent, [(address, '0.1')])
+        self.assertIn('0.1 Fuji AVAX', self.tg.sent[-1]['text'])
+        self.assertIn('0x' + 'a' * 64, self.tg.sent[-1]['text'])
+        row = self.store.db.execute('SELECT * FROM faucet_drops').fetchone()
+        self.assertEqual(row['status'], 'confirmed')
+        self.assertEqual(row['address'], address)
+        self.assertEqual(row['event'], self.window.id)
+        self.assertEqual(self.wallet.window_ends, self.window.ends.isoformat())
+        self.assertIn(self.window.url, self.tg.sent[-1]['text'])
+
+    def test_faucet_allows_only_one_drop_per_user_and_address(self):
+        self.activate()
+        self.enable_wallet_faucet()
+        first = '0x' + '1' * 40
+        second = '0x' + '2' * 40
+        self.bot.handle(self.message('/faucet ' + first, user=2))
+        self.bot.handle(self.message('/faucet ' + second, user=2))
+        self.bot.handle(self.message('/faucet ' + first, user=3))
+        self.assertEqual(self.wallet.sent, [(first, '0.1')])
+        self.assertIn('already recorded', self.tg.sent[-1]['text'])
+
+    def test_faucet_address_limit_is_case_insensitive(self):
+        self.activate()
+        self.enable_wallet_faucet()
+        address = '0x' + 'ab' * 20
+        self.bot.handle(self.message('/faucet ' + address, user=2))
+        self.bot.handle(self.message('/faucet ' + address.upper().replace('0X', '0x'), user=3))
+        self.assertEqual(self.wallet.sent, [(address, '0.1')])
+        self.assertIn('already recorded', self.tg.sent[-1]['text'])
+
+    def test_faucet_rejects_invalid_address_without_calling_wallet(self):
+        self.activate()
+        self.enable_wallet_faucet()
+        self.bot.handle(self.message('/faucet not-an-address', user=2))
+        self.assertEqual(self.wallet.sent, [])
+        self.assertIn('valid 0x address', self.tg.sent[-1]['text'])
+
+    def test_faucet_does_not_send_outside_event_window(self):
+        self.activate()
+        self.enable_wallet_faucet()
+        self.bot.calendar.active_windows.return_value = []
+        self.bot.handle(self.message('/faucet ' + '0x' + '1' * 40, user=2))
+        self.assertEqual(self.wallet.sent, [])
+        self.assertIn('distribution window is closed', self.tg.sent[-1]['text'])
+
+    def test_faucet_calendar_failure_never_reserves_or_sends(self):
+        self.activate()
+        self.enable_wallet_faucet()
+        self.bot.calendar.active_windows.side_effect = CalendarUnavailable()
+        self.bot.handle(self.message('/faucet 0x' + '1' * 40, user=2))
+        self.assertEqual(self.wallet.sent, [])
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM faucet_drops').fetchone()[0], 0)
+        self.assertIn('could not verify', self.tg.sent[-1]['text'])
+
+    def test_faucet_closed_calendar_does_not_fall_back_to_local_dates(self):
+        self.activate()
+        self.enable_wallet_faucet()
+        self.bot.catalog.events['ethrome-2026']['ends'] = '2099-01-01T00:00:00+00:00'
+        self.bot.calendar.active_windows.return_value = []
+        self.bot.handle(self.message('/faucet 0x' + '1' * 40, user=2))
+        self.assertEqual(self.wallet.sent, [])
+
+    def test_faucet_dm_membership_is_checked_before_calendar_or_send(self):
+        self.activate()
+        self.dm()
+        self.enable_wallet_faucet()
+        self.tg.members[2] = {'status': 'left'}
+        self.bot.handle(self.message('/faucet 0x' + '1' * 40, user=2, chat=2, topic=None))
+        self.bot.calendar.active_windows.assert_not_called()
+        self.assertEqual(self.wallet.sent, [])
+
+    def test_faucet_window_expiring_at_signer_releases_unsent_reservation(self):
+        from wolfie.wallet import WalletError
+        self.activate()
+        self.enable_wallet_faucet()
+        self.bot.wallet = Mock()
+        self.bot.wallet.send.side_effect = WalletError('window_closed', uncertain=False)
+        self.bot.handle(self.message('/faucet 0x' + '1' * 40, user=2))
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM faucet_drops').fetchone()[0], 0)
+        self.assertIn('just closed', self.tg.sent[-1]['text'])
+
+    def test_faucet_new_event_cannot_reset_shared_cap(self):
+        self.activate()
+        self.enable_wallet_faucet()
+        self.store.reserve_faucet('old-event', 'old', 99, '0x' + '9' * 40, 5 * 10**18, 5 * 10**18)
+        self.bot.handle(self.message('/faucet 0x' + '1' * 40, user=2))
+        self.assertEqual(self.wallet.sent, [])
+        self.assertIn('shared test-AVAX pool', self.tg.sent[-1]['text'])
+
+    def test_model_failure_retains_reservation(self):
+        from wolfie.clients import ServiceError
+        self.activate()
+        def failure(payload):
+            raise ServiceError('timeout')
+        self.model.complete = failure
+        self.bot.handle(self.message('@wolfie_test_bot Explain Fuji', user=2))
+        self.assertGreater(self.store.budget()['reserved_micro'], 0)
+        self.assertIn('unavailable', self.tg.sent[-1]['text'])
+
+    def test_forget_erases_history_without_new_model_call(self):
+        self.activate()
+        self.dm()
+        self.bot.handle(self.message('My project', user=2, chat=2, topic=None))
+        self.bot.handle(self.message('/forget', user=2, chat=2, topic=None))
+        self.assertIsNone(self.store.dm_binding(2))
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM history WHERE user=2').fetchone()[0], 0)
+        self.assertEqual(len(self.prompts), 1)
+
+    def test_apparent_secrets_never_go_to_model_or_history(self):
+        self.activate()
+        self.dm()
+        self.bot.handle(self.message('PRIVATE_KEY=0x' + '1' * 64, user=2, chat=2, topic=None))
+        self.assertEqual(self.prompts, [])
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM history').fetchone()[0], 0)
+
+    def test_unlabelled_experiential_key_is_not_sent_or_stored(self):
+        self.activate()
+        self.dm()
+        self.bot.handle(self.message('xpl_' + 'testonly' * 8, user=2, chat=2, topic=None))
+        self.assertEqual(self.prompts, [])
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM history').fetchone()[0], 0)
+
+    def test_plain_compiler_debugging_does_not_pull_in_unrelated_avalanche_docs(self):
+        self.activate()
+        self.dm()
+        self.kb.db.execute('INSERT INTO docs VALUES(?,?,?,?)', ('Counter precompile',
+            'Custom precompile contract Counter with a counter increment method.',
+            'https://build.avax.network/academy/precompile', '2026-09-10'))
+        self.bot.handle(self.message('DeclarationError: contract Counter { uint count; function inc() public { counter += 1; } }', user=2, chat=2, topic=None))
+        excerpts = self.prompts[-1]['instructions'].split('SOURCE_EXCERPTS:\n')[1]
+        self.assertEqual(json.loads(excerpts), [])
+
+    def test_event_question_uses_published_rules_not_generic_ecosystem_hits(self):
+        self.activate()
+        self.kb.db.execute('INSERT INTO docs VALUES(?,?,?,?)', ('Team1 tracks',
+            'Team1 ecosystem projects and prizes.', 'https://cascade.team1.network/faq', '2026-09-10'))
+        self.bot.handle(self.message('@wolfie_test_bot What are our Team1 tracks and prizes?', user=2))
+        self.assertIn('https://www.ethrome.org/hackermanual/prizes.html', self.tg.sent[-1]['text'])
+        self.assertNotIn('https://cascade.team1.network/faq', self.tg.sent[-1]['text'])
+
+    def test_resources_work_without_ai_credentials_or_budget(self):
+        self.activate()
+        self.model.key = ''
+        self.bot.handle(self.message('/resources Fuji', user=2))
+        self.assertIn('43113', self.tg.sent[-1]['text'])
+        self.assertIn('https://build.avax.network/docs/primary-network', self.tg.sent[-1]['text'])
+        self.assertEqual(self.prompts, [])
+
+    def test_workshop_coaching_reaches_private_help_without_internal_planning(self):
+        self.activate()
+        self.dm()
+        self.bot.catalog.events['ethrome-2026']['draft']['staffing'] = 'PRIVATE_STAFFING_SENTINEL'
+        self.bot.handle(self.message('Help me with the workshop token transfer and my demo.',
+                                     user=2, chat=2, topic=None))
+        instructions = self.prompts[-1]['instructions']
+        event = json.loads(instructions.split('EVENT_DATA:\n')[1].split('\nSOURCE_EXCERPTS:')[0])
+        self.assertIn('06-deploy-erc20', event['workshop']['lesson_url'])
+        self.assertIn('43113', event['workshop']['common_blockers']['wrong_network'])
+        self.assertIn('does not satisfy either bounty', event['workshop']['limits'])
+        self.assertIn('three minutes', event['project_coaching']['demo_timing_note'])
+        self.assertNotIn('PRIVATE_STAFFING_SENTINEL', instructions)
+        self.assertEqual(self.tg.sent[-1]['chat'], 2)
+
+    def test_ai_resource_question_includes_current_offer_and_own_account_boundary(self):
+        self.activate()
+        self.bot.handle(self.message('@wolfie_test_bot Can I get free DeepSeek tokens for my Avalanche project?', user=2))
+        instructions = self.prompts[-1]['instructions']
+        event = json.loads(instructions.split('EVENT_DATA:\n')[1].split('\nSOURCE_EXCERPTS:')[0])
+        resource = event['ai_builder_resource']
+        self.assertIn('deepseek-v4-flash', resource['offer_status'])
+        self.assertIn('promotion', resource['offer_status'])
+        self.assertIn('not a permanent guarantee', resource['offer_status'])
+        self.assertIn('paid Experiential credits route', resource['v41_status'])
+        self.assertIn('their own account', resource['billing_note'])
+        self.assertIn('https://api.experientiallabs.ai/v1', resource['setup'])
+
+    def test_published_tracks_render_names_requirements_and_prizes(self):
+        self.activate()
+        event = self.bot.catalog.events['ethrome-2026']
+        event['public']['tracks'] = [{'name': 'Example confirmed track', 'pool_usd': 600,
+            'requirements': 'Show a working payment.', 'prizes_usd': [400, 200]}]
+        self.bot.handle(self.message('/tracks', user=2))
+        self.assertIn('Example confirmed track', self.tg.sent[-1]['text'])
+        self.assertIn('$600', self.tg.sent[-1]['text'])
+        self.assertIn('Show a working payment.', self.tg.sent[-1]['text'])
+        self.assertNotIn('"pool_usd"', self.tg.sent[-1]['text'])
+
+    def test_submission_guidance_uses_confirmed_deadline_and_signup_requirement(self):
+        self.activate()
+        self.bot.handle(self.message('/submit', user=2))
+        content = self.tg.sent[-1]['text']
+        self.assertIn('/events/73a939b1-6d35-4847-9388-320024638249', content)
+        self.assertIn('Final Submit', content)
+        self.assertIn('10:00', content)
+        self.assertNotIn('16:00', content)
+        self.assertIn('Sign up', content)
+        self.assertNotIn('conflict', content)
+        self.assertNotIn('Both form URLs are still unpublished', content)
+
+    def test_judging_card_uses_builder_hub_scores_without_old_weights(self):
+        self.activate()
+        self.bot.handle(self.message('/tracks', user=2))
+        text = self.tg.sent[-1]['text']
+        for criterion in ('quality', 'innovation', 'impact', 'final score', 'verdict'):
+            self.assertIn(criterion, text)
+        self.assertIn('1–5', text)
+        self.assertIn('Top / Strong / Maybe / Weak / Reject', text)
+        self.assertNotIn('%', text)
+
+    def test_updated_track_page_edits_existing_card_instead_of_posting_again(self):
+        self.activate()
+        self.bot.handle(self.message('/tracks', user=2))
+        original = self.store.card(-100, 23, '/tracks:' + self.ethrome.id)['message_id']
+        self.tg.sent.clear()
+        self.bot.catalog.events['ethrome-2026']['public']['track_submission_note'] = 'UPDATED_SUBMISSION_NOTE'
+        self.bot.handle(self.message('/tracks', user=2))
+        self.assertEqual(self.tg.edited[-1]['message_id'], original)
+        self.assertIn('UPDATED_SUBMISSION_NOTE', self.tg.edited[-1]['text'])
+        self.assertEqual(len(self.tg.sent), 1)  # Only the short link to the existing card.
+        self.assertIn('Open the existing details:', self.tg.sent[0]['text'])
+
+    def test_commands_for_other_bots_are_ignored(self):
+        self.activate()
+        self.bot.handle(self.message('/faucet@different_bot', user=2))
+        self.assertEqual(self.tg.sent, [])
+
+    def test_bot_and_anonymous_sender_messages_are_ignored(self):
+        self.activate()
+        update = self.message('Fuji')
+        update['message']['from']['is_bot'] = True
+        self.bot.handle(update)
+        update = self.message('Fuji')
+        update['message']['sender_chat'] = {'id': -100}
+        self.bot.handle(update)
+        self.assertEqual(self.prompts, [])
+
+    def test_callbacks_use_clicking_participant_identity(self):
+        self.activate()
+        message = self.message('button')['message']
+        self.bot.handle({'update_id': 999, 'callback_query': {'id': 'cb1', 'from': {'id': 2},
+                         'data': '/faucet', 'message': message}})
+        self.assertIn('avalanche-academy', self.tg.sent[-1]['text'])
+        self.assertEqual(self.tg.sent[-1]['topic'], 23)
+
+    def click_card(self, command, user=2):
+        original = self.message('button')['message']
+        self.bot.handle({'update_id': self.counter, 'callback_query': {'id': str(self.counter),
+            'from': {'id': user}, 'data': command, 'message': original}})
+
+    def test_repeated_button_taps_from_different_users_publish_only_one_card(self):
+        self.activate()
+        self.click_card('/tracks', user=1)
+        self.click_card('/tracks', user=2)
+        self.assertEqual(len(self.tg.sent), 1)
+        self.assertEqual(len(self.tg.visible), 1)
+
+    def test_repeated_faucet_button_also_reuses_its_card(self):
+        self.activate()
+        self.click_card('/faucet')
+        self.click_card('/faucet')
+        self.assertEqual(len(self.tg.sent), 1)
+
+    def test_button_resolves_participant_choice_instead_of_linking_stale_card(self):
+        self.activate()
+        self.click_card('/tracks')
+        button = self.bot.buttons(self.store.binding(-100))[0][0]
+        self.assertNotIn('url', button)
+        self.assertEqual(button['callback_data'], '/tracks')
+
+    def test_restart_does_not_reset_card_deduplication(self):
+        self.activate()
+        self.click_card('/tracks')
+        replacement = type(self.store)(Path(self.tmp.name) / 'state.sqlite')
+        self.addCleanup(replacement.close)
+        self.bot.store = replacement
+        self.click_card('/tracks')
+        self.assertEqual(len(self.tg.sent), 1)
+
+    def test_changed_bounties_edit_existing_card_without_another_post(self):
+        self.activate()
+        self.click_card('/tracks')
+        self.bot.catalog.events['ethrome-2026']['public']['tracks'][0]['requirements'] = 'Updated confirmed requirement'
+        self.click_card('/tracks')
+        self.assertEqual(len(self.tg.sent), 1)
+        self.assertEqual(len(self.tg.edited), 1)
+        self.assertIn('Updated confirmed requirement', next(iter(self.tg.visible.values()))['text'])
+
+    def test_unknown_first_send_outcome_is_not_replayed(self):
+        from wolfie.clients import ServiceError
+        self.activate()
+        actual_call = self.tg.call
+        def uncertain(method, payload):
+            result = actual_call(method, payload)
+            if method == 'sendMessage':
+                raise ServiceError('Response lost after Telegram accepted the message')
+            return result
+        self.tg.call = uncertain
+        with self.assertRaises(ServiceError):
+            self.click_card('/tracks')
+        self.tg.call = actual_call
+        self.click_card('/tracks')
+        self.assertEqual(len(self.tg.sent), 1)
+
+    def test_repeated_typed_command_returns_link_not_another_bounty_copy(self):
+        self.activate()
+        self.bot.handle(self.message('/tracks', user=1))
+        self.bot.handle(self.message('/tracks', user=2))
+        self.assertEqual(sum('Stablecoins That Do Real Work' in m['text'] for m in self.tg.sent), 1)
+        self.assertIn('https://t.me/c/', self.tg.sent[-1]['text'])
+
+    def test_private_track_requests_remain_private(self):
+        self.activate()
+        self.dm()
+        self.bot.handle(self.message('/tracks', user=2, chat=2, topic=None))
+        self.assertEqual(self.tg.sent[-1]['chat'], 2)
+
+    def test_failed_edit_never_falls_back_to_posting_another_card(self):
+        from wolfie.clients import ServiceError
+        self.activate()
+        self.click_card('/tracks')
+        self.bot.catalog.events['ethrome-2026']['public']['tracks'][0]['requirements'] = 'New requirement'
+        original = self.tg.call
+        def fail_edit(method, payload):
+            if method == 'editMessageText':
+                raise ServiceError('Edit unavailable')
+            return original(method, payload)
+        self.tg.call = fail_edit
+        for _ in range(2):
+            with self.assertRaises(ServiceError):
+                self.click_card('/tracks')
+        self.assertEqual(len(self.tg.sent), 1)
+
+    def test_long_shared_card_is_one_message_not_split_duplicate_posts(self):
+        self.activate()
+        self.bot.catalog.events['ethrome-2026']['public']['tracks'][0]['requirements'] = 'x' * 2100
+        self.click_card('/tracks')
+        self.assertEqual(len(self.tg.sent), 1)
+        self.assertIn('x' * 2100, self.tg.sent[0]['text'])
+
+    def test_oversize_card_is_rejected_before_publishing(self):
+        self.activate()
+        self.bot.catalog.events['ethrome-2026']['public']['tracks'][0]['requirements'] = '😀' * 2100
+        with self.assertRaises(ValueError):
+            self.click_card('/tracks')
+        self.assertEqual(self.tg.sent, [])
+
+
+if __name__ == '__main__':
+    unittest.main()

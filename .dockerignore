@@ -1,0 +1,11 @@
+.git
+.env*
+state
+.venv
+.mypy_cache
+.ruff_cache
+__pycache__
+node_modules
+**/__pycache__
+tests
+docs
