@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from .bot import FAUCET, Bot
+from .bot import FAUCET, Bot, validate_https_url
 from .clients import ModelClient, ServiceError
 from .core import CAP_MICRO, Catalog, Store
 from .event_calendar import EVENTS_URL, BuilderHubCalendar, CalendarUnavailable
@@ -75,6 +75,10 @@ def _fallback_path():
     return Path(raw) if raw else None
 
 
+def _fuji_mcp_url():
+    return validate_https_url(os.environ.get('WOLFIE_FUJI_MCP_URL'))
+
+
 def doctor(home: Path):
     snapshot = home / 'knowledge/snapshot.json'
     pages = json.loads(snapshot.read_text()) if snapshot.exists() else []
@@ -82,6 +86,7 @@ def doctor(home: Path):
     cap_micro = _budget_micro_env('WOLFIE_AI_BUDGET_USD', CAP_MICRO)
     event_cap_micro = _budget_micro_env('WOLFIE_AI_EVENT_BUDGET_USD')
     fallback = _fallback_path()
+    fuji_mcp_url = _fuji_mcp_url()
     return {'home': str(home), 'explabs_key_present': bool(os.environ.get('EXPLABS_API_KEY')),
             'llm_key_present': bool(model.key),
             'llm': model.public_config(),
@@ -90,6 +95,7 @@ def doctor(home: Path):
             'allowed_group_count': len(ids('WOLFIE_ALLOWED_CHAT_IDS')),
             'operator_count': len(ids('WOLFIE_OPERATOR_IDS')), 'knowledge_pages': len(pages),
             'builder_hub_mcp_enabled': os.environ.get('WOLFIE_MCP_ENABLED', '1') != '0',
+            'fuji_mcp_url_configured': fuji_mcp_url is not None,
             'events_fallback_configured': fallback is not None,
             'events_fallback_exists': bool(fallback and fallback.is_file()),
             'evalanche_helper_present': (home / 'scripts/evalanche-wallet.mjs').is_file(),
@@ -230,6 +236,7 @@ def main():
             {'command': command, 'description': description} for command, description in [
                 ('help', 'Start here'), ('tracks', 'Our Team1 tracks'), ('faucet', 'Get test AVAX'),
                 ('events', 'Choose or change your hackathon'),
+                ('starter', 'Fuji starter checklist'),
                 ('resources', 'Find documentation without an AI call'),
                 ('submit', 'Submission instructions'), ('mentor', 'Human help'),
                 ('privacy', 'How conversations are handled'), ('forget', 'Delete your conversation')]]})
@@ -249,7 +256,8 @@ def main():
         calendar = BuilderHubCalendar(fallback_path=_fallback_path())
         bot = Bot(store, Catalog(home / 'events'), kb, tg,
                   model_client, allowed, operators,
-                  identity['username'], EvalancheWallet(home), calendar=calendar)
+                  identity['username'], EvalancheWallet(home), calendar=calendar,
+                  fuji_mcp_url=_fuji_mcp_url())
         running = True
         def stop(*_):
             nonlocal running

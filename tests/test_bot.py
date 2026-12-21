@@ -607,6 +607,30 @@ class BotTests(unittest.TestCase):
         self.assertIn('xava-dev', self.tg.sent[-1]['text'])
         self.assertNotIn('Experiential Labs', self.tg.sent[-1]['text'])
 
+    def test_starter_command_works_without_and_with_fuji_mcp_url(self):
+        self.activate()
+        self.bot.handle(self.message('/starter', user=2))
+        text = self.tg.sent[-1]['text']
+        self.assertIn('43113', text)
+        self.assertIn('/faucet 0xYourFujiAddress', text)
+        self.assertNotIn('Fuji MCP pilot', text)
+        self.dm()
+        self.bot.fuji_mcp_url = 'https://docs.example/fuji-mcp'
+        self.bot.handle(self.message('/starter', user=2, chat=2, topic=None))
+        dm_text = self.tg.sent[-1]['text']
+        self.assertIn('https://docs.example/fuji-mcp', dm_text)
+        self.assertIn('browser wallet', dm_text)
+
+    def test_starter_rejects_unsafe_handoff_urls(self):
+        from wolfie.bot import validate_https_url
+        for bad in ('http://insecure.example/mcp', 'https://user:pass@example.com/mcp',
+                    'https://example.com/mcp?token=secret', 'https://example.com/mcp#frag'):
+            with self.subTest(url=bad), self.assertRaises(ValueError):
+                validate_https_url(bad)
+        self.assertIsNone(validate_https_url(''))
+        self.assertEqual(validate_https_url('https://docs.example/fuji-mcp'),
+                         'https://docs.example/fuji-mcp')
+
 
 if __name__ == '__main__':
     unittest.main()
