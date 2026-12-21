@@ -59,6 +59,7 @@ The wallet is restricted to Fuji C-Chain (43113) and checks the event expiry bef
 | `/mentor` | Event-specific human-help information |
 | `/faucet` | Fuji setup and test-token instructions |
 | `/faucet 0xAddress` | Request a bounded drop during the selected event |
+| `/starter` | Fuji workshop-to-hackathon checklist (plus optional `WOLFIE_FUJI_MCP_URL` handoff) |
 | `/resources topic` | Search Avalanche documentation |
 | `/privacy` | Data handling |
 | `/forget` | Delete local conversations, DM association and event choice |

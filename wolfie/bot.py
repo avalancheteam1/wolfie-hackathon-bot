@@ -5,6 +5,7 @@ import json
 import re
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
+from urllib.parse import urlsplit
 
 from .clients import DEFAULT_BASE, DEFAULT_PROVIDER_NAME, MODEL, ServiceError
 from .core import BudgetExceeded, FaucetLimit
@@ -62,14 +63,27 @@ def card_link(chat: int, message_id: int):
     return f'https://t.me/c/{str(chat).removeprefix("-100")}/{message_id}'
 
 
+def validate_https_url(raw: str | None):
+    if raw is None or not raw.strip():
+        return None
+    cleaned = raw.strip()
+    parsed = urlsplit(cleaned)
+    if (parsed.scheme != 'https' or not parsed.hostname
+            or parsed.username or parsed.password or parsed.query or parsed.fragment):
+        raise ValueError('Optional handoff URL must be a plain https:// URL without credentials or query parameters')
+    return cleaned
+
+
 class Bot:
     def __init__(self, store, catalog, knowledge, telegram, model, allowed_chats: set,
-                 operator_ids: set, username: str, wallet=None, calendar=None):
+                 operator_ids: set, username: str, wallet=None, calendar=None,
+                 fuji_mcp_url: str | None = None):
         self.store, self.catalog, self.knowledge = store, catalog, knowledge
         self.telegram, self.model = telegram, model
         self.allowed_chats, self.operator_ids, self.username = allowed_chats, operator_ids, username
         self.wallet = wallet
         self.calendar = calendar if calendar is not None else BuilderHubCalendar()
+        self.fuji_mcp_url = validate_https_url(fuji_mcp_url)
 
     def privacy_text(self):
         provider = getattr(self.model, 'provider_name', DEFAULT_PROVIDER_NAME)
@@ -80,6 +94,29 @@ class Bot:
         return PRIVACY.replace(
             'Experiential Labs to run DeepSeek V4 Flash. On the current free route this model is advertised as zero-data-retention enforceable; provider retention rules are separate from Wolfie\'s own storage.',
             f'{provider} to run {model_name}. Provider retention and billing rules are separate from Wolfie\'s own storage.',
+        )
+
+    def starter_text(self, event: dict):
+        mcp_section = (
+            '\n3. Optional Fuji MCP pilot (local wallet-signed deploys, no keys in chat):\n'
+            f'   {self.fuji_mcp_url}\n'
+            '   Review every transaction in your own browser wallet before signing.\n'
+            if self.fuji_mcp_url else
+            '\n3. Deploy your first prototype locally with Foundry, Hardhat or Remix using your own wallet.\n'
+            '   Never paste a private key, seed phrase or API token into Telegram.\n'
+        )
+        return (
+            f'Fuji starter checklist · {event["name"]}\n\n'
+            '1. Set up Fuji C-Chain (chain ID 43113):\n'
+            '   RPC: https://api.avax-test.network/ext/bc/C/rpc\n'
+            '   Explorer: https://explorer-test.avax.network/c-chain\n'
+            '2. Get test AVAX with /faucet 0xYourFujiAddress or https://core.app/tools/testnet-faucet/\n'
+            + mcp_section +
+            '4. Learn & debug:\n'
+            '   • https://build.avax.network/academy\n'
+            '   • https://cascade.team1.network/developers\n'
+            '   • /resources topic for docs, or open Private coding help for code/errors\n'
+            '5. Check /tracks and /submit early so your demo matches the event rules.'
         )
 
     def operator_status(self, event_id: str, active_windows: list):
@@ -108,6 +145,10 @@ class Bot:
             'llm': model_info,
             'calendar': calendar_info,
             'mcp': mcp_info,
+            'starter': {
+                'fuji_mcp_configured': self.fuji_mcp_url is not None,
+                'fuji_mcp_host': urlsplit(self.fuji_mcp_url).hostname if self.fuji_mcp_url else None,
+            },
             'faucet': faucet_info,
         }
 
@@ -322,6 +363,7 @@ class Bot:
                   '/events — choose or change your hackathon\n'
                   '/tracks — our tracks and requirements\n/faucet — test AVAX and Fuji setup\n'
                   '/faucet 0xAddress — one Fuji AVAX drop while a Builder Hub event is running\n'
+                  '/starter — Fuji workshop-to-hackathon starter checklist\n'
                   '/resources topic — find documentation\n'
                   '/submit — submission instructions\n/mentor — human help\n'
                   '/privacy — data use\n/forget — delete your conversation\n\n'
@@ -420,6 +462,13 @@ class Bot:
             else:
                 reply('Try a specific keyword, for example /resources Fuji or /resources ICM.\n'
                       'https://build.avax.network/academy\nhttps://cascade.team1.network/developers')
+            return
+        if command == '/starter':
+            content = self.starter_text(event)
+            if private:
+                reply(content, buttons)
+            else:
+                self.shared_card(message, binding, command, content, callback)
             return
         if command in ('/submit', '/mentor'):
             content = event['submission' if command == '/submit' else 'mentor']
