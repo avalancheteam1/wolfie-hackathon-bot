@@ -37,6 +37,13 @@ TOPICS = [
     ('viem', r'\bviem\b'), ('ethers', r'\bethers(?:\.js)?\b'), ('wagmi', r'\bwagmi\b'),
     ('testnet', r'\btestnets?\b'), ('USDC', r'\busdc\b'), ('AVAX', r'\bavax\b'),
     ('payments', r'\bpayments?\b'), ('privacy', r'\bprivacy\b'),
+    ('Helicon', r'\bhelicon\b'), ('Igloo', r'\bigloo\b'),
+    ('Granite', r'\bgranite\b'), ('Etna', r'\betna\b'),
+    ('ACP-285', r'\bacp[- ]?285\b'), ('ACP', r'\bacp\b(?!-)'),
+    ('Fuji MCP', r'\bfuji[- ]?mcp\b'), ('plugin v47', r'\bplugin[- ]?v?47\b'),
+    ('Builder Hub', r'\bbuilder[- ]?hub\b'), ('Team1', r'\bteam[- ]?1\b'),
+    ('Avalanche Academy', r'\bacademy\b'), ('Account Abstraction', r'\baccount abstraction\b'),
+    ('smart account', r'\bsmart accounts?\b'),
 ]
 
 
@@ -54,6 +61,8 @@ def public_query(query: str):
         labels = [label for label in labels if label != 'Avalanche']
     if 'Core wallet' in labels:
         labels = [label for label in labels if label != 'wallet']
+    if 'Fuji MCP' in labels:
+        labels = [label for label in labels if label != 'Fuji']
     result = ''
     for label in labels:
         candidate = (result + ' ' + label).strip()

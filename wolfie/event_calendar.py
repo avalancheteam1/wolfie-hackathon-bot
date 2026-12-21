@@ -8,6 +8,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from html.parser import HTMLParser
+from pathlib import Path
 from uuid import UUID
 
 from .clients import NoRedirect, ServiceError
@@ -157,16 +158,76 @@ def parse_windows(html: str):
         raise CalendarUnavailable('Builder Hub event dates could not be verified') from None
 
 
+def load_fallback_windows(path: Path, now: datetime | None = None):
+    """Load an operator-pinned fallback manifest. Must include a future expires_at."""
+    current = now if now is not None else datetime.now(timezone.utc)
+    if path.is_symlink() or not path.is_file():
+        raise CalendarUnavailable('Fallback event manifest is unavailable')
+    raw = path.read_bytes()
+    if len(raw) > 250_000:
+        raise CalendarUnavailable('Fallback event manifest is too large')
+    try:
+        data = json.loads(raw.decode('utf-8'))
+        if not isinstance(data, dict):
+            raise TypeError('Manifest must be a JSON object')
+        expires_at = datetime.fromisoformat(data['expires_at'])
+        if expires_at.utcoffset() is None or current >= expires_at:
+            raise ValueError('Fallback manifest is expired or missing timezone')
+        raw_events = data.get('events')
+        if not isinstance(raw_events, list):
+            raise TypeError('Fallback events must be a list')
+        windows: dict[str, EventWindow] = {}
+        for event in raw_events:
+            if not isinstance(event, dict):
+                raise TypeError('Fallback event must be an object')
+            event_id = str(UUID(event['id']))
+            starts = datetime.fromisoformat(event['starts'])
+            ends = datetime.fromisoformat(event['ends'])
+            title = event['title']
+            if (starts.utcoffset() is None or ends.utcoffset() is None or ends <= starts
+                    or not isinstance(title, str) or not title.strip() or len(title) > 300
+                    or event_id in windows):
+                raise ValueError('Invalid fallback event window')
+            raw_details = event.get('details')
+            details = raw_details if isinstance(raw_details, dict) else {}
+            safe_details: dict = {k: str(details[k])[:6000] for k in
+                                  ('description', 'location', 'timezone', 'tracks_text',
+                                   'judging_guidelines', 'submission_deadline')
+                                  if isinstance(details.get(k), str)}
+            raw_tracks = details.get('tracks')
+            track_list = raw_tracks if isinstance(raw_tracks, list) else []
+            safe_details['tracks'] = [
+                {'name': str(track['name'])[:200], 'requirements': str(track.get('requirements', ''))[:500]}
+                for track in track_list[:10] if isinstance(track, dict) and isinstance(track.get('name'), str)
+            ]
+            windows[event_id] = EventWindow(event_id, title.strip(), starts, ends, safe_details)
+        return sorted(windows.values(), key=lambda item: (item.starts, item.id))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        raise CalendarUnavailable('Fallback event manifest could not be verified') from None
+
+
 class BuilderHubCalendar:
-    def __init__(self):
+    def __init__(self, fallback_path: Path | None = None):
+        self.fallback_path = fallback_path
         self.windows: list[EventWindow] = []
         self.expires = 0.0
         self.failed = False
+        self.source_mode = 'unused'
+        self.last_error: str | None = None
+        self.last_checked_at: str | None = None
+
+    def status(self):
+        return {'source_mode': self.source_mode,
+                'fallback_configured': self.fallback_path is not None,
+                'last_error': self.last_error,
+                'last_checked_at': self.last_checked_at}
 
     def active_windows(self):
         if time.monotonic() >= self.expires:
             self.windows = []
             self.failed = True
+            self.source_mode = 'unavailable'
+            self.last_checked_at = datetime.now(timezone.utc).isoformat()
             try:
                 request = urllib.request.Request(EVENTS_URL, headers={
                     'User-Agent': 'Wolfie/1.0 (Builder Hub event eligibility)',
@@ -178,8 +239,22 @@ class BuilderHubCalendar:
                     raise CalendarUnavailable('Calendar response too large')
                 self.windows = parse_windows(raw.decode('utf-8'))
                 self.failed = False
-            except (OSError, ValueError, ServiceError, CalendarUnavailable):
-                raise CalendarUnavailable('Builder Hub event calendar is temporarily unavailable') from None
+                self.source_mode = 'live'
+                self.last_error = None
+            except (OSError, ValueError, ServiceError, CalendarUnavailable) as exc:
+                self.last_error = type(exc).__name__
+                if self.fallback_path is not None:
+                    try:
+                        self.windows = load_fallback_windows(self.fallback_path)
+                        self.failed = False
+                        self.source_mode = 'fallback'
+                    except CalendarUnavailable:
+                        self.windows = []
+                        self.failed = True
+                        self.source_mode = 'unavailable'
+                        raise CalendarUnavailable('Builder Hub event calendar and fallback manifest are unavailable') from None
+                else:
+                    raise CalendarUnavailable('Builder Hub event calendar is temporarily unavailable') from None
             finally:
                 # Also throttle failures; never fall back to the expired snapshot.
                 self.expires = time.monotonic() + CACHE_SECONDS
