@@ -6,7 +6,7 @@ import re
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 
-from .clients import MODEL, ServiceError
+from .clients import DEFAULT_BASE, DEFAULT_PROVIDER_NAME, MODEL, ServiceError
 from .core import BudgetExceeded, FaucetLimit
 from .event_calendar import BuilderHubCalendar, CalendarUnavailable
 from .wallet import WalletError, valid_address
@@ -70,6 +70,46 @@ class Bot:
         self.allowed_chats, self.operator_ids, self.username = allowed_chats, operator_ids, username
         self.wallet = wallet
         self.calendar = calendar if calendar is not None else BuilderHubCalendar()
+
+    def privacy_text(self):
+        provider = getattr(self.model, 'provider_name', DEFAULT_PROVIDER_NAME)
+        model_name = getattr(self.model, 'model', MODEL)
+        base = getattr(self.model, 'base', DEFAULT_BASE)
+        if provider == DEFAULT_PROVIDER_NAME and model_name == MODEL and base == DEFAULT_BASE:
+            return PRIVACY
+        return PRIVACY.replace(
+            'Experiential Labs to run DeepSeek V4 Flash. On the current free route this model is advertised as zero-data-retention enforceable; provider retention rules are separate from Wolfie\'s own storage.',
+            f'{provider} to run {model_name}. Provider retention and billing rules are separate from Wolfie\'s own storage.',
+        )
+
+    def operator_status(self, event_id: str, active_windows: list):
+        model_info = (self.model.public_config() if hasattr(self.model, 'public_config')
+                      else {'model': getattr(self.model, 'model', MODEL), 'key_present': bool(self.model.key)})
+        raw_cal_status = self.calendar.status() if hasattr(self.calendar, 'status') else None
+        calendar_info = (dict(raw_cal_status) if isinstance(raw_cal_status, dict)
+                         else {'source_mode': 'custom'})
+        calendar_info['active_events'] = [
+            {'id': w.id, 'title': w.title, 'ends': w.ends.isoformat()} for w in active_windows
+        ]
+        mcp_client = getattr(self.knowledge, 'mcp', None)
+        mcp_info = {'enabled': mcp_client is not None,
+                    'last_status': getattr(mcp_client, 'last_status', 'disabled')}
+        faucet_info: dict = {'configured': self.wallet is not None,
+                             'event_summary': self.store.faucet_summary(event_id)}
+        if self.wallet is not None and hasattr(self.wallet, 'info'):
+            try:
+                faucet_info['wallet'] = self.wallet.info()
+            except WalletError as exc:
+                faucet_info['wallet_error'] = exc.code
+        return {
+            'budget': self.store.budget(),
+            'event_budget': (self.store.event_budget(event_id)
+                             if hasattr(self.store, 'event_budget') else None),
+            'llm': model_info,
+            'calendar': calendar_info,
+            'mcp': mcp_info,
+            'faucet': faucet_info,
+        }
 
     def buttons(self, binding, private=False):
         # Resolve the clicking user's event on every action; a shared card URL
@@ -198,7 +238,7 @@ class Bot:
                   'Usage records remain for the budget. Reopen private help from the event topic to continue.')
             return
         if command == '/privacy':
-            reply(PRIVACY)
+            reply(self.privacy_text())
             return
         if private and command == '/start' and arg:
             binding = self.store.binding_token(arg.strip())
@@ -390,7 +430,7 @@ class Bot:
             return
         if command == '/status':
             if user in self.operator_ids:
-                reply(json.dumps(self.store.budget(), indent=2))
+                reply(json.dumps(self.operator_status(window.id, windows), indent=2))
             return
         if command.startswith('/'):
             reply('Use /help to see available commands.')
@@ -414,7 +454,7 @@ class Bot:
             reply('Private AI help is available to members of the linked hackathon group.')
             return
         if not self.model.key:
-            reply('AI help is temporarily unavailable. You can still use /tracks, /faucet, /submit and /mentor.')
+            reply('AI help is temporarily unavailable. You can still use /resources, /tracks, /faucet, /submit and /mentor.')
             return
         scope = f'{binding["event"]}:{binding["chat"]}:{user}:{"private" if private else "group"}'
         history = self.store.history(scope)
@@ -428,7 +468,7 @@ class Bot:
         instructions += '\nEVENT_DATA:\n' + json.dumps(event, ensure_ascii=False)
         instructions += '\nSOURCE_EXCERPTS:\n' + json.dumps(
             [{'number': n + 1, **s} for n, s in enumerate(excerpts)], ensure_ascii=False)
-        model_name = MODEL
+        model_name = getattr(self.model, 'model', MODEL)
         while True:
             try:
                 payload = self.model.payload(model_name, instructions,

@@ -10,13 +10,15 @@ import sqlite3
 import sys
 import time
 from contextlib import contextmanager
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from .bot import FAUCET, Bot
-from .clients import PRICES, ModelClient, ServiceError
-from .core import Catalog, Store
+from .clients import ModelClient, ServiceError
+from .core import CAP_MICRO, Catalog, Store
 from .event_calendar import EVENTS_URL, BuilderHubCalendar, CalendarUnavailable
 from .knowledge import Knowledge, refresh
+from .mcp import BuilderHubMCP
 from .wallet import EvalancheWallet, WalletError
 
 
@@ -55,19 +57,72 @@ def ids(name: str):
         raise ValueError('Telegram ID configuration must contain numeric IDs only') from None
 
 
+def _budget_micro_env(name: str, default: int | None = None):
+    raw = os.environ.get(name, '').strip()
+    if not raw:
+        return default
+    try:
+        usd = Decimal(raw)
+    except InvalidOperation:
+        raise ValueError(f'{name} must be a positive USD amount') from None
+    if not usd.is_finite() or usd <= 0:
+        raise ValueError(f'{name} must be a positive USD amount')
+    return int(usd * 1_000_000)
+
+
+def _fallback_path():
+    raw = os.environ.get('WOLFIE_EVENTS_FALLBACK_FILE', '').strip()
+    return Path(raw) if raw else None
+
+
 def doctor(home: Path):
     snapshot = home / 'knowledge/snapshot.json'
     pages = json.loads(snapshot.read_text()) if snapshot.exists() else []
+    model = ModelClient.from_env()
+    cap_micro = _budget_micro_env('WOLFIE_AI_BUDGET_USD', CAP_MICRO)
+    event_cap_micro = _budget_micro_env('WOLFIE_AI_EVENT_BUDGET_USD')
+    fallback = _fallback_path()
     return {'home': str(home), 'explabs_key_present': bool(os.environ.get('EXPLABS_API_KEY')),
+            'llm_key_present': bool(model.key),
+            'llm': model.public_config(),
             'telegram_token_present': bool(os.environ.get('TELEGRAM_BOT_TOKEN')),
             'expected_bot_id_set': bool(os.environ.get('TELEGRAM_EXPECTED_BOT_ID')),
             'allowed_group_count': len(ids('WOLFIE_ALLOWED_CHAT_IDS')),
             'operator_count': len(ids('WOLFIE_OPERATOR_IDS')), 'knowledge_pages': len(pages),
             'builder_hub_mcp_enabled': os.environ.get('WOLFIE_MCP_ENABLED', '1') != '0',
+            'events_fallback_configured': fallback is not None,
+            'events_fallback_exists': bool(fallback and fallback.is_file()),
             'evalanche_helper_present': (home / 'scripts/evalanche-wallet.mjs').is_file(),
             'node_present': Path(os.environ.get('WOLFIE_NODE_PATH', '/opt/homebrew/bin/node')).is_file(),
-            'models': list(PRICES), 'budget_usd': 50,
+            'models': list(model.prices),
+            'budget_usd': cap_micro / 1_000_000,
+            'event_budget_usd': (event_cap_micro / 1_000_000 if event_cap_micro is not None else None),
             'verification_scope': 'Local configuration only; live checks are separate.'}
+
+
+def smoke_check(home: Path):
+    calendar = BuilderHubCalendar(fallback_path=_fallback_path())
+    cal_report: dict = {'source': EVENTS_URL}
+    cal_ok = False
+    try:
+        windows = calendar.active_windows()
+        cal_ok = True
+        cal_report.update(calendar.status())
+        cal_report['active_count'] = len(windows)
+        cal_report['events'] = [{'id': w.id, 'title': w.title, 'ends': w.ends.isoformat()} for w in windows]
+    except CalendarUnavailable as exc:
+        cal_report.update(calendar.status())
+        cal_report['error'] = str(exc)
+    mcp_enabled = os.environ.get('WOLFIE_MCP_ENABLED', '1') != '0'
+    mcp_report: dict = {'enabled': mcp_enabled}
+    mcp_ok = not mcp_enabled
+    if mcp_enabled:
+        client = BuilderHubMCP()
+        rows = client.search('Fuji RPC', limit=1)
+        mcp_report['status'] = client.last_status
+        mcp_report['results'] = len(rows)
+        mcp_ok = bool(rows) and client.last_status in ('live', 'partial_live')
+    return {'ok': cal_ok and mcp_ok, 'calendar': cal_report, 'mcp': mcp_report}
 
 
 def check_group_access(telegram, identity: dict, allowed: set):
@@ -85,7 +140,7 @@ def main():
     parser.add_argument('--home', type=Path, default=Path(__file__).resolve().parents[1])
     commands = parser.add_subparsers(dest='command', required=True)
     for name in ('doctor', 'run', 'inspect-telegram', 'configure-bot', 'budget',
-                 'wallet-init', 'wallet-status', 'faucet-window'):
+                 'wallet-init', 'wallet-status', 'faucet-window', 'smoke'):
         commands.add_parser(name)
     ref = commands.add_parser('refresh')
     ref.add_argument('--limit', type=int, default=600)
@@ -100,12 +155,20 @@ def main():
         print(json.dumps(doctor(home), indent=2))
         return
     if args.command == 'faucet-window':
-        windows = BuilderHubCalendar().active_windows()
-        print(json.dumps({'source': EVENTS_URL, 'open': bool(windows),
+        calendar = BuilderHubCalendar(fallback_path=_fallback_path())
+        windows = calendar.active_windows()
+        print(json.dumps({'source': EVENTS_URL, **calendar.status(),
+                          'open': bool(windows),
                           'selection_required': len(windows) > 1,
                           'events': [{'id': window.id, 'title': window.title, 'url': window.url,
                                     'starts': window.starts.isoformat(), 'ends': window.ends.isoformat()}
                                      for window in windows]}, indent=2))
+        return
+    if args.command == 'smoke':
+        report = smoke_check(home)
+        print(json.dumps(report, indent=2))
+        if not report['ok']:
+            sys.exit(1)
         return
     if args.command == 'refresh':
         if not 1 <= args.limit <= 2000:
@@ -123,8 +186,10 @@ def main():
             kb.close()
         return
     state = Path(os.environ.get('WOLFIE_STATE_DIR', str(home / 'state')))
+    cap_micro = _budget_micro_env('WOLFIE_AI_BUDGET_USD', CAP_MICRO)
+    event_cap_micro = _budget_micro_env('WOLFIE_AI_EVENT_BUDGET_USD')
     if args.command == 'budget':
-        store = Store(state / 'wolfie.sqlite')
+        store = Store(state / 'wolfie.sqlite', cap_micro=cap_micro, event_cap_micro=event_cap_micro)
         try:
             print(json.dumps(store.budget(), indent=2))
         finally:
@@ -178,11 +243,13 @@ def main():
     if webhook.get('url'):
         raise ValueError('A webhook is configured; stop its owner and remove it before polling')
     with process_lock(state / 'poller.lock'):
-        store = Store(state / 'wolfie.sqlite')
+        store = Store(state / 'wolfie.sqlite', cap_micro=cap_micro, event_cap_micro=event_cap_micro)
         kb = Knowledge.from_file(home / 'knowledge/snapshot.json', live=os.environ.get('WOLFIE_MCP_ENABLED', '1') != '0')
+        model_client = ModelClient.from_env()
+        calendar = BuilderHubCalendar(fallback_path=_fallback_path())
         bot = Bot(store, Catalog(home / 'events'), kb, tg,
-                  ModelClient(os.environ.get('EXPLABS_API_KEY', '')), allowed, operators,
-                  identity['username'], EvalancheWallet(home))
+                  model_client, allowed, operators,
+                  identity['username'], EvalancheWallet(home), calendar=calendar)
         running = True
         def stop(*_):
             nonlocal running

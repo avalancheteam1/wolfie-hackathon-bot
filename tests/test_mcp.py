@@ -117,6 +117,12 @@ class MCPTests(unittest.TestCase):
             client.call('platform_send_transaction', {})
         self.assertEqual(self.calls, [])
 
+    def test_new_avalanche_topics_normalize_safely(self):
+        from wolfie.mcp import public_query
+        q = public_query('How does Helicon ACP-285 affect plugin v47 and fuji-mcp?')
+        self.assertEqual(q, 'Helicon ACP-285 plugin v47 Fuji MCP')
+        self.assertEqual(public_query(q), q)
+
 
 if __name__ == '__main__':
     unittest.main()

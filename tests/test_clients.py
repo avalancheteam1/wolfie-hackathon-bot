@@ -144,6 +144,56 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(self.calls[0]['reply_parameters']['message_id'], 4)
         self.assertTrue(self.calls[0]['link_preview_options']['is_disabled'])
 
+    def test_chat_completions_format_estimates_cost_when_cost_omitted(self):
+        from wolfie.clients import ModelClient
+        self.response = {
+            'id': 'chat_test',
+            'choices': [{'message': {'role': 'assistant', 'content': 'Deploy on Fuji (43113).'},
+                         'finish_reason': 'stop'}],
+            'usage': {'prompt_tokens': 1000, 'completion_tokens': 500},
+        }
+        model = ModelClient('test-only-key', base=self.url, model='xava-dev-model',
+                            api_format='chat_completions',
+                            input_price_per_m=0.10, output_price_per_m=0.20,
+                            provider_name='Xava Inference')
+        payload = model.payload('xava-dev-model', 'Guide builders.',
+                                [{'role': 'user', 'content': 'Fuji?'}], 1000)
+        self.assertEqual(payload['messages'][0], {'role': 'system', 'content': 'Guide builders.'})
+        self.assertNotIn('store', payload)
+        result = model.complete(payload)
+        self.assertEqual(result['text'], 'Deploy on Fuji (43113).')
+        self.assertEqual(result['cost_micro'], 200)
+        self.assertTrue(result['cost_estimated'])
+        self.assertEqual(result['input_tokens'], 1000)
+        self.assertEqual(result['output_tokens'], 500)
+        self.assertEqual(model.public_config()['provider'], 'Xava Inference')
+
+    def test_from_env_supports_custom_openai_compatible_provider(self):
+        from wolfie.clients import ModelClient
+        env = {
+            'WOLFIE_LLM_API_KEY': 'secret-xava-key',
+            'WOLFIE_LLM_BASE_URL': 'https://inference.example/v1/',
+            'WOLFIE_LLM_MODEL': 'xava-model',
+            'WOLFIE_LLM_API_FORMAT': 'chat_completions',
+            'WOLFIE_LLM_INPUT_PRICE_USD': '0.5',
+            'WOLFIE_LLM_OUTPUT_PRICE_USD': '1.0',
+            'WOLFIE_LLM_PROVIDER_NAME': 'Xava Inference',
+        }
+        model = ModelClient.from_env(env)
+        cfg = model.public_config()
+        self.assertEqual(cfg['base_host'], 'inference.example')
+        self.assertEqual(cfg['model'], 'xava-model')
+        self.assertEqual(cfg['api_format'], 'chat_completions')
+        self.assertFalse(cfg['require_reported_cost'])
+        self.assertNotIn('secret-xava-key', json.dumps(cfg))
+
+    def test_invalid_base_url_or_partial_pricing_rejected(self):
+        from wolfie.clients import ModelClient
+        with self.assertRaises(ValueError):
+            ModelClient('key', base='https://user:pass@inference.example/v1')
+        with self.assertRaises(ValueError):
+            ModelClient('key', model='custom', input_price_per_m=0.5)
+
 
 if __name__ == '__main__':
     unittest.main()

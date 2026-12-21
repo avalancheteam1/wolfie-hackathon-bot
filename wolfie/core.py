@@ -72,7 +72,14 @@ class Catalog:
 
 
 class Store:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, cap_micro: int = CAP_MICRO,
+                 event_cap_micro: int | None = None):
+        if type(cap_micro) is not int or cap_micro <= 0:
+            raise ValueError('Global AI budget cap must be positive integer micro-USD')
+        if event_cap_micro is not None and (type(event_cap_micro) is not int or event_cap_micro <= 0):
+            raise ValueError('Event AI budget cap must be positive integer micro-USD')
+        self.cap_micro = cap_micro
+        self.event_cap_micro = event_cap_micro
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, timeout=10, isolation_level=None)
         self.db.row_factory = sqlite3.Row
@@ -199,9 +206,18 @@ class Store:
         row = self.db.execute('''SELECT COALESCE(SUM(COALESCE(actual,reserved)),0) committed,
             COALESCE(SUM(CASE WHEN actual IS NULL THEN reserved ELSE 0 END),0) reserved,
             COALESCE(SUM(actual),0) spent FROM usage''').fetchone()
-        return {'cap_micro': CAP_MICRO, 'committed_micro': row['committed'],
+        return {'cap_micro': self.cap_micro, 'event_cap_micro': self.event_cap_micro,
+                'committed_micro': row['committed'],
                 'reserved_micro': row['reserved'], 'spent_micro': row['spent'],
                 'stopped': bool(self.db.execute("SELECT 1 FROM flags WHERE key='budget_stop'").fetchone())}
+
+    def event_budget(self, event: str):
+        row = self.db.execute('''SELECT COALESCE(SUM(COALESCE(actual,reserved)),0) committed,
+            COALESCE(SUM(CASE WHEN actual IS NULL THEN reserved ELSE 0 END),0) reserved,
+            COALESCE(SUM(actual),0) spent FROM usage WHERE event=?''', (event,)).fetchone()
+        return {'event': event, 'cap_micro': self.event_cap_micro,
+                'committed_micro': row['committed'],
+                'reserved_micro': row['reserved'], 'spent_micro': row['spent']}
 
     def reserve_faucet(self, request_id: str, event: str, user: int, address: str,
                        amount_wei: int, global_cap_wei: int):
@@ -276,10 +292,14 @@ class Store:
                 FROM usage WHERE user=? AND created>?''', (user, now - 86400)).fetchone()[0]
             recent = self.db.execute('SELECT COUNT(*) FROM usage WHERE user=? AND created>?',
                                      (user, now - 60)).fetchone()[0]
-            if budget['stopped'] or budget['committed_micro'] + amount > CAP_MICRO:
-                raise BudgetExceeded('The event AI budget is currently unavailable. Track and faucet commands still work.')
+            if budget['stopped'] or budget['committed_micro'] + amount > self.cap_micro:
+                raise BudgetExceeded('The AI budget is currently unavailable. Use /resources, /tracks, /submit, /faucet or /mentor.')
+            if self.event_cap_micro is not None:
+                ev_committed = self.event_budget(event)['committed_micro']
+                if ev_committed + amount > self.event_cap_micro:
+                    raise BudgetExceeded('This event’s AI budget is reached. Use /resources, /tracks, /submit, /faucet or /mentor.')
             if daily + amount > user_cap:
-                raise BudgetExceeded('You have reached your daily AI allowance. Track and faucet commands still work.')
+                raise BudgetExceeded('You have reached your daily AI allowance. Use /resources, /tracks, /submit, /faucet or /mentor.')
             if recent >= 5:
                 raise BudgetExceeded('Please wait a minute before another AI question.')
             self.db.execute('INSERT INTO usage VALUES(?,?,?,?,NULL,?)',
@@ -304,7 +324,7 @@ class Store:
             if receipt:
                 safe = {k: receipt[k] for k in ('response_id', 'model', 'input_tokens', 'output_tokens') if k in receipt}
                 self.db.execute('INSERT INTO receipts VALUES(?,?)', (usage_id, json.dumps(safe)))
-            if actual > row['reserved'] or self.budget()['committed_micro'] > CAP_MICRO:
+            if actual > row['reserved'] or self.budget()['committed_micro'] > self.cap_micro:
                 self.db.execute("INSERT OR REPLACE INTO flags VALUES('budget_stop','usage_overrun')")
             self.db.execute('COMMIT')
         except BaseException:

@@ -143,6 +143,55 @@ class CalendarTests(unittest.TestCase):
         windows = parse_windows(page([event(id='ffffffff-ffff-ffff-ffff-ffffffffffff'), event()]))
         self.assertEqual(windows[0].id, EVENT_ID)
 
+    def test_fallback_manifest_activates_only_when_live_calendar_fails_and_unexpired(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as folder:
+            manifest = Path(folder) / 'fallback.json'
+            manifest.write_text(json.dumps({
+                'expires_at': '2026-09-22T00:00:00+00:00',
+                'events': [{
+                    'id': EVENT_ID,
+                    'title': 'Fallback Hackathon',
+                    'starts': '2026-09-21T03:00:00+00:00',
+                    'ends': '2026-09-21T05:00:00+00:00',
+                }],
+            }))
+            calendar = BuilderHubCalendar(fallback_path=manifest)
+            with (patch('wolfie.event_calendar.urllib.request.build_opener') as opener,
+                  patch('wolfie.event_calendar.datetime') as clock):
+                opener.return_value.open.side_effect = OSError('offline')
+                clock.fromisoformat.side_effect = datetime.fromisoformat
+                clock.now.return_value = datetime(2026, 9, 21, 4, tzinfo=timezone.utc)
+                windows = calendar.active_windows()
+            self.assertEqual(len(windows), 1)
+            self.assertEqual(windows[0].title, 'Fallback Hackathon')
+            self.assertEqual(calendar.status()['source_mode'], 'fallback')
+
+    def test_expired_fallback_manifest_fails_closed(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as folder:
+            manifest = Path(folder) / 'expired.json'
+            manifest.write_text(json.dumps({
+                'expires_at': '2026-09-21T03:59:59+00:00',
+                'events': [{
+                    'id': EVENT_ID,
+                    'title': 'Expired Fallback',
+                    'starts': '2026-09-21T03:00:00+00:00',
+                    'ends': '2026-09-21T05:00:00+00:00',
+                }],
+            }))
+            calendar = BuilderHubCalendar(fallback_path=manifest)
+            with (patch('wolfie.event_calendar.urllib.request.build_opener') as opener,
+                  patch('wolfie.event_calendar.datetime') as clock):
+                opener.return_value.open.side_effect = OSError('offline')
+                clock.fromisoformat.side_effect = datetime.fromisoformat
+                clock.now.return_value = datetime(2026, 9, 21, 4, tzinfo=timezone.utc)
+                with self.assertRaises(CalendarUnavailable):
+                    calendar.active_windows()
+            self.assertEqual(calendar.status()['source_mode'], 'unavailable')
+
 
 if __name__ == '__main__':
     unittest.main()

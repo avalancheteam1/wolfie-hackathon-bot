@@ -10,10 +10,10 @@ An Avalanche/Team1 hackathon companion for Telegram, with dynamic event selectio
 - Automatically uses the sole active hackathon; asks each participant to choose when several are running. `/events` changes the choice.
 - Remembers each participant's choice across their group and linked DMs. Tracks, submission guidance, conversation history and faucet eligibility follow that event.
 - Responds to explicit commands, buttons and exact bot mentions in approved group topics. Ordinary untagged group messages are ignored.
-- Provides coding help through DeepSeek V4 Flash on Experiential Labs, with a persistent $50 model budget and per-user limits.
+- Provides coding help through an env-configurable OpenAI-compatible LLM provider (defaults to DeepSeek V4 Flash on Experiential Labs), with a persistent budget (default $50 global, optional per-event cap) and per-user limits.
 - Offers one 0.1 Fuji AVAX drop per user and destination address per hackathon, with a **5 AVAX cumulative cap across every participant and event**.
 
-The public calendar is cached for 60 seconds. Each request checks timezone-aware start/end dates. Expired choices are cleared; calendar failures pause event-specific help and token distribution. Selection is self-declared participation, not proof of event registration.
+The public calendar is cached for 60 seconds. Each request checks timezone-aware start/end dates. Expired choices are cleared; calendar failures pause event-specific help and token distribution unless a valid, unexpired operator-pinned fallback manifest is configured via `WOLFIE_EVENTS_FALLBACK_FILE`. Selection is self-declared participation, not proof of event registration.
 
 ## Setup
 
@@ -68,11 +68,15 @@ Faucet and spending records survive `/forget` to preserve limits. Questions and 
 ## Verification and deployment
 
 ```sh
+python3 -m wolfie doctor
+python3 -m wolfie smoke
 python3 -m unittest discover -s tests -q
 uvx ruff check wolfie tests
 uvx mypy --check-untyped-defs wolfie
 node --check scripts/evalanche-wallet.mjs
 ```
+
+`wolfie smoke` performs read-only live checks against Builder Hub calendar parsing and (when enabled) the read-only Builder Hub MCP endpoint, without touching Telegram or any wallet credentials. Operators listed in `WOLFIE_OPERATOR_IDS` can run `/status` to inspect global/event budgets, configured LLM metadata (no keys), calendar mode (`live`/`fallback`/`unavailable`), MCP health and faucet wallet summary.
 
 The 144-test suite covers routing, event selection, history isolation, calendar failures, expiry, concurrent spending reservations, deduplication and service clients. Tests do not send real Telegram messages or test tokens.
 

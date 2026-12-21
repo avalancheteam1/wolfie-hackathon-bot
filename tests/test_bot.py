@@ -568,6 +568,45 @@ class BotTests(unittest.TestCase):
             self.click_card('/tracks')
         self.assertEqual(self.tg.sent, [])
 
+    def test_operator_status_reports_health_without_exposing_keys(self):
+        self.activate()
+        self.bot.handle(self.message('/status', user=1))
+        payload = json.loads(self.tg.sent[-1]['text'])
+        self.assertIn('budget', payload)
+        self.assertIn('event_budget', payload)
+        self.assertIn('llm', payload)
+        self.assertIn('calendar', payload)
+        self.assertIn('mcp', payload)
+        self.assertIn('faucet', payload)
+        self.assertNotIn('test-key', self.tg.sent[-1]['text'])
+        self.tg.sent.clear()
+        self.bot.handle(self.message('/status', user=2))
+        self.assertEqual(self.tg.sent, [])
+
+    def test_event_budget_cap_blocks_only_that_event_and_suggests_fallbacks(self):
+        from wolfie.core import Store
+        event_store = Store(Path(self.tmp.name) / 'event-cap.sqlite', event_cap_micro=100)
+        self.addCleanup(event_store.close)
+        self.bot.store = event_store
+        self.activate()
+        event_store.reserve('prev', self.ethrome.id, 99, 100)
+        self.bot.handle(self.message('@wolfie_test_bot Explain Fuji', user=2))
+        self.assertEqual(self.prompts, [])
+        self.assertIn('/resources', self.tg.sent[-1]['text'])
+        self.assertIn('/mentor', self.tg.sent[-1]['text'])
+
+    def test_privacy_mentions_configured_custom_provider(self):
+        from wolfie.clients import ModelClient
+        self.bot.model = ModelClient('k', base='https://inference.example/v1',
+                                     model='xava-dev', api_format='chat_completions',
+                                     input_price_per_m=0.1, output_price_per_m=0.2,
+                                     provider_name='Xava Inference')
+        self.activate()
+        self.bot.handle(self.message('/privacy', user=2))
+        self.assertIn('Xava Inference', self.tg.sent[-1]['text'])
+        self.assertIn('xava-dev', self.tg.sent[-1]['text'])
+        self.assertNotIn('Experiential Labs', self.tg.sent[-1]['text'])
+
 
 if __name__ == '__main__':
     unittest.main()
