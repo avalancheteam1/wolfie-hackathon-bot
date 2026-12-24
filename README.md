@@ -10,7 +10,7 @@ An Avalanche/Team1 hackathon companion for Telegram, with dynamic event selectio
 - Keeps helping between hackathons, or when the calendar cannot be verified, without any event details.
 - Automatically uses the sole active hackathon; asks each participant to choose when several are running. `/events` changes the choice.
 - Remembers each participant's choice across their group and linked DMs. Tracks, submission guidance, conversation history and faucet eligibility follow that event.
-- Responds to explicit commands, buttons and exact bot mentions in approved group topics. Ordinary untagged group messages are ignored.
+- Responds to explicit commands, buttons, exact bot mentions and replies to its own messages in approved group topics. Other group messages are ignored. The text of a replied-to Wolfie message (up to 1,500 characters) goes to the model as untrusted context and is not stored.
 - Provides coding help through an env-configurable OpenAI-compatible LLM provider (defaults to DeepSeek V4 Flash on Experiential Labs), with a persistent budget (default $50 global, optional per-event cap) and per-user limits.
 - Offers one 0.1 Fuji AVAX drop per user and destination address per hackathon, from a **5 AVAX pool for each hackathon**, shared by its participants.
 

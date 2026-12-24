@@ -266,7 +266,7 @@ def main():
             print(json.dumps({'status': 'polling', 'bot_id': identity['id'], 'username': identity['username'],
                               'all_groups_admin': all_admin,
                               'all_topic_messages_received': all_admin or bool(identity.get('can_read_all_group_messages')),
-                              'topic_reply_policy': 'tag_required',
+                              'topic_reply_policy': 'tag_or_reply',
                               'faucet_window_policy': 'builder_hub_calendar',
                               'event_context_policy': 'per_user_active_hackathon',
                               'faucet_cap_scope': 'per_event'}), flush=True)
