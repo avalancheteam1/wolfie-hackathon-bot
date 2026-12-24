@@ -35,6 +35,7 @@ These are test tokens with no monetary value. Never send a seed phrase or privat
 Academy also documents test-token access through a Builder Hub account:
 https://build.avax.network/academy/avalanche-l1/avalanche-fundamentals/04-creating-an-l1/02a-claim-testnet-tokens'''
 
+TYPING_SECONDS = 4
 EXPLORER_TX_URL = 'https://explorer-test.avax.network/c-chain/tx/'
 FAUCET = f'{_FAUCET_STEPS}\n{_FAUCET_DROPS}\n{_FAUCET_NETWORK}'
 
@@ -91,6 +92,37 @@ def general_event_data(unverified: bool):
 
 def card_link(chat: int, message_id: int):
     return f'https://t.me/c/{str(chat).removeprefix("-100")}/{message_id}'
+
+
+class Typing:
+    """Shows "typing…" until stopped. Telegram clears it after about five seconds."""
+
+    def __init__(self, telegram, chat: int, topic):
+        self.telegram = telegram
+        self.payload = {'chat_id': chat, 'action': 'typing'}
+        if topic is not None:
+            self.payload['message_thread_id'] = topic
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._pulse, daemon=True)
+
+    def _pulse(self):
+        while not self.done.is_set():
+            try:
+                self.telegram.call('sendChatAction', self.payload)
+            except Exception:  # noqa: BLE001, S110
+                pass  # Cosmetic: never affects the answer.
+            self.done.wait(TYPING_SECONDS)
+
+    def __enter__(self):
+        self.thread.start()
+
+    def __exit__(self, *_):
+        self.stop()
+
+    def stop(self):
+        self.done.set()
+        if self.thread.ident:  # Join so no indicator can follow the reply.
+            self.thread.join()
 
 
 def validate_https_url(raw: str | None):
@@ -287,7 +319,10 @@ class Bot:
             if target.casefold() != self.username.casefold():
                 return
 
+        typing = Typing(self.telegram, chat['id'], topic)
+
         def reply(content, buttons=None):
+            typing.stop()
             self.telegram.send(chat['id'], content, topic=topic,
                                reply_to=message['message_id'], buttons=buttons)
 
@@ -575,47 +610,48 @@ class Bot:
         scope = f'{binding["event"]}:{binding["chat"]}:{user}:{"private" if private else "group"}'
         # Older rows may predate the current filter; never replay a stored secret.
         history = [h for h in self.store.history(scope) if not contains_secret(h['content'])]
-        excerpts = [] if not should_search_docs(text) else self.knowledge.search(
-            text + ' ' + ' '.join(h['content'][:400] for h in history[-2:]))
-        instructions = INSTRUCTIONS + '\nCURRENT_TIME: ' + datetime.now(UTC).isoformat()
-        instructions += '\nSURFACE: ' + ('private' if private else 'group')
-        instructions += '\nEVENT_DATA:\n' + json.dumps(
-            event or general_event_data(unverified), ensure_ascii=False)
-        instructions += '\nSOURCE_EXCERPTS:\n' + json.dumps(
-            [{'number': n + 1, **s} for n, s in enumerate(excerpts)], ensure_ascii=False)
-        model_name = getattr(self.model, 'model', MODEL)
-        while True:
+        with typing:
+            excerpts = [] if not should_search_docs(text) else self.knowledge.search(
+                text + ' ' + ' '.join(h['content'][:400] for h in history[-2:]))
+            instructions = INSTRUCTIONS + '\nCURRENT_TIME: ' + datetime.now(UTC).isoformat()
+            instructions += '\nSURFACE: ' + ('private' if private else 'group')
+            instructions += '\nEVENT_DATA:\n' + json.dumps(
+                event or general_event_data(unverified), ensure_ascii=False)
+            instructions += '\nSOURCE_EXCERPTS:\n' + json.dumps(
+                [{'number': n + 1, **s} for n, s in enumerate(excerpts)], ensure_ascii=False)
+            model_name = getattr(self.model, 'model', MODEL)
+            while True:
+                try:
+                    payload = self.model.payload(model_name, instructions,
+                        history + [{'role': 'user', 'content': text}], 4096 if private else 2000)
+                    break
+                except ValueError:
+                    if history:
+                        history = history[1:]
+                    else:
+                        reply('Please shorten the question or code excerpt.')
+                        return
+            usage_id = str(update['update_id'])
             try:
-                payload = self.model.payload(model_name, instructions,
-                    history + [{'role': 'user', 'content': text}], 4096 if private else 2000)
-                break
-            except ValueError:
-                if history:
-                    history = history[1:]
-                else:
-                    reply('Please shorten the question or code excerpt.')
+                if not self.store.reserve(usage_id, binding['event'], user, self.model.reserve_cost(payload)):
                     return
-        usage_id = str(update['update_id'])
-        try:
-            if not self.store.reserve(usage_id, binding['event'], user, self.model.reserve_cost(payload)):
+            except BudgetExceeded as exc:
+                reply(str(exc), buttons)
                 return
-        except BudgetExceeded as exc:
-            reply(str(exc), buttons)
-            return
-        try:
-            result = self.model.complete(payload)
-            self.store.settle(usage_id, result['cost_micro'], receipt=result)
-        except ServiceError as exc:
-            if exc.code == 'insufficient_quota':
-                reply('AI help is unavailable because the bot’s provider requires an organizer '
-                      'to restore credit access. '
-                      + ('Please use /mentor for help. /tracks, /submit, /resources and /faucet still work.'
-                         if event else '/resources, /starter and /faucet still work.'), buttons)
+            try:
+                result = self.model.complete(payload)
+                self.store.settle(usage_id, result['cost_micro'], receipt=result)
+            except ServiceError as exc:
+                if exc.code == 'insufficient_quota':
+                    reply('AI help is unavailable because the bot’s provider requires an organizer '
+                          'to restore credit access. '
+                          + ('Please use /mentor for help. /tracks, /submit, /resources and /faucet still work.'
+                             if event else '/resources, /starter and /faucet still work.'), buttons)
+                    return
+                reply('AI help is temporarily unavailable. Please try again shortly'
+                      + (' or use /mentor. Track and faucet commands still work.' if event
+                         else '. /resources and /starter still work.'), buttons)
                 return
-            reply('AI help is temporarily unavailable. Please try again shortly'
-                  + (' or use /mentor. Track and faucet commands still work.' if event
-                     else '. /resources and /starter still work.'), buttons)
-            return
         answer = result['text']
         links = [f'[{n + 1}] {s["url"]}' for n, s in enumerate(excerpts)]
         if event and is_event_question(text):
