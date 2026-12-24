@@ -1,12 +1,14 @@
 """Help between hackathons and when the calendar cannot be verified."""
 
 import json
+import tempfile
 import unittest
+from pathlib import Path
 
 import test_bot
 
 from wolfie.clients import ServiceError
-from wolfie.core import GENERAL_EVENT, Store
+from wolfie.core import GENERAL_EVENT, BudgetExceeded, Store
 from wolfie.event_calendar import CalendarUnavailable
 
 
@@ -45,6 +47,19 @@ class GeneralModeTests(unittest.TestCase):
     def data(self):
         instructions = self.prompts[-1]['instructions']
         return json.loads(instructions.split('EVENT_DATA:\n')[1].split('\nSOURCE_EXCERPTS:')[0])
+
+    def test_general_cap_rolls_over_but_an_event_cap_does_not(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(Path(directory) / 'state.sqlite', event_cap_micro=100)
+            self.addCleanup(store.close)
+            for event in (GENERAL_EVENT, 'some-event'):
+                store.reserve('old-' + event, event, 5, 80)
+            with self.assertRaises(BudgetExceeded):
+                store.reserve('now', GENERAL_EVENT, 6, 80)
+            store.db.execute('UPDATE usage SET created=created-?', (31 * 86400,))
+            self.assertTrue(store.reserve('later', GENERAL_EVENT, 6, 80))
+            with self.assertRaises(BudgetExceeded):
+                store.reserve('later-event', 'some-event', 6, 80)
 
     def test_ai_help_carries_no_event_facts_in_either_mode(self):
         self.activate()

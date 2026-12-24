@@ -10,6 +10,8 @@ from pathlib import Path
 CAP_MICRO = 50_000_000
 # Usage and history bucket while no hackathon is confirmed. Event IDs are UUIDs.
 GENERAL_EVENT = 'general'
+# An event cap ends with its event; general help never ends, so its cap rolls.
+GENERAL_WINDOW_SECONDS = 30 * 86400
 
 
 class BudgetExceeded(Exception):
@@ -214,9 +216,10 @@ class Store:
                 'stopped': bool(self.db.execute("SELECT 1 FROM flags WHERE key='budget_stop'").fetchone())}
 
     def event_budget(self, event: str):
+        since = time.time() - GENERAL_WINDOW_SECONDS if event == GENERAL_EVENT else 0
         row = self.db.execute('''SELECT COALESCE(SUM(COALESCE(actual,reserved)),0) committed,
             COALESCE(SUM(CASE WHEN actual IS NULL THEN reserved ELSE 0 END),0) reserved,
-            COALESCE(SUM(actual),0) spent FROM usage WHERE event=?''', (event,)).fetchone()
+            COALESCE(SUM(actual),0) spent FROM usage WHERE event=? AND created>?''', (event, since)).fetchone()
         return {'event': event, 'cap_micro': self.event_cap_micro,
                 'committed_micro': row['committed'],
                 'reserved_micro': row['reserved'], 'spent_micro': row['spent']}

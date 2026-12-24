@@ -22,7 +22,7 @@ The public calendar is cached for 60 seconds. Each request checks timezone-aware
 
 When no hackathon is running, or the calendar cannot be verified, AI help, `/help`, `/start`, `/resources` and `/starter` keep working, and bare `/faucet` shows the public faucet guide. `/tracks`, `/submit`, `/mentor`, `/events` and `/faucet 0xAddress` explain why they are unavailable; no Wolfie drop is reserved or sent. The model is told that no hackathon is confirmed and receives no tracks, prizes, deadlines, mentors or submission rules.
 
-Group membership rules do not change. General AI use counts against the global budget and each participant's daily and per-minute limits, and is recorded under the reserved event ID `general`. An optional per-event cap (`WOLFIE_AI_EVENT_BUDGET_USD`) also applies to `general` as one cumulative bucket across all gaps between hackathons. General conversation history is separate from every event's history.
+Group membership rules do not change. General AI use counts against the global budget and each participant's daily and per-minute limits, and is recorded under the reserved event ID `general`. An optional per-event cap (`WOLFIE_AI_EVENT_BUDGET_USD`) also applies to `general` over a rolling 30 days. General conversation history is separate from every event's history.
 
 ## Setup
 
