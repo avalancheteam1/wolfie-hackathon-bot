@@ -125,6 +125,9 @@ class Store:
                 created REAL NOT NULL, updated REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS feedback(answer TEXT NOT NULL, event TEXT NOT NULL,
                 user INTEGER NOT NULL, vote TEXT NOT NULL, created REAL NOT NULL, PRIMARY KEY(answer,user));
+            CREATE TABLE IF NOT EXISTS projects(user INTEGER NOT NULL, event TEXT NOT NULL,
+                repo TEXT NOT NULL, contract TEXT, track TEXT, updated REAL NOT NULL,
+                PRIMARY KEY(user,event));
             CREATE UNIQUE INDEX IF NOT EXISTS faucet_event_user
                 ON faucet_drops(event,user);
             CREATE UNIQUE INDEX IF NOT EXISTS faucet_event_address
@@ -427,7 +430,19 @@ class Store:
         return totals
 
     @_locked
+    def project(self, user: int, event: str):
+        row = self.db.execute('SELECT repo,contract,track FROM projects WHERE user=? AND event=?',
+                              (user, event)).fetchone()
+        return dict(row) if row else None
+
+    @_locked
+    def save_project(self, user: int, event: str, repo: str, contract: str | None, track: str | None):
+        self.db.execute('INSERT OR REPLACE INTO projects VALUES(?,?,?,?,?,?)',
+                        (user, event, repo, contract, track, time.time()))
+
+    @_locked
     def forget(self, user: int):
+        self.db.execute('DELETE FROM projects WHERE user=?', (user,))
         self.db.execute('DELETE FROM history WHERE user=?', (user,))
         self.db.execute('DELETE FROM dm WHERE user=?', (user,))
         self.db.execute('DELETE FROM event_choices WHERE user=?', (user,))
