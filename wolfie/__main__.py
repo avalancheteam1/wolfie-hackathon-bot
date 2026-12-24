@@ -18,6 +18,7 @@ from .dispatch import Dispatcher, Stop, poll
 from .event_calendar import EVENTS_URL, BuilderHubCalendar, CalendarUnavailable
 from .knowledge import Knowledge, refresh
 from .mcp import BuilderHubMCP
+from .readiness import Readiness
 from .wallet import EvalancheWallet, WalletError, find_node
 
 
@@ -78,6 +79,10 @@ def _fuji_mcp_url():
     return validate_https_url(os.environ.get('WOLFIE_FUJI_MCP_URL'))
 
 
+def _github_token():
+    return os.environ.get('WOLFIE_GITHUB_TOKEN', '').strip()
+
+
 def doctor(home: Path):
     snapshot = home / 'knowledge/snapshot.json'
     pages = json.loads(snapshot.read_text()) if snapshot.exists() else []
@@ -100,6 +105,7 @@ def doctor(home: Path):
             'evalanche_helper_present': (home / 'scripts/evalanche-wallet.mjs').is_file(),
             'node_present': Path(find_node()).is_file(),
             'wallet_key_file_configured': bool(os.environ.get('WOLFIE_WALLET_KEY_FILE')),
+            'github_token_present': bool(_github_token()),
             'models': list(model.prices),
             'budget_usd': cap_micro / 1_000_000,
             'event_budget_usd': (event_cap_micro / 1_000_000 if event_cap_micro is not None else None),
@@ -239,6 +245,7 @@ def main():
                 ('starter', 'Fuji starter checklist'),
                 ('resources', 'Find documentation without an AI call'),
                 ('submit', 'Submission instructions'), ('mentor', 'Human help'),
+                ('ready', 'Check your project before you submit'),
                 ('privacy', 'How conversations are handled'), ('forget', 'Delete your conversation')]]})
         print('Bot description and commands configured; no group messages sent.')
         return
@@ -257,7 +264,7 @@ def main():
         bot = Bot(store, Catalog(home / 'events'), kb, tg,
                   model_client, allowed, operators,
                   identity['username'], EvalancheWallet(home), calendar=calendar,
-                  fuji_mcp_url=_fuji_mcp_url())
+                  fuji_mcp_url=_fuji_mcp_url(), readiness=Readiness(_github_token()))
         stop = Stop()
         signal.signal(signal.SIGINT, stop)
         signal.signal(signal.SIGTERM, stop)
