@@ -24,7 +24,7 @@ _FAUCET_DROPS = '''During your selected Builder Hub hackathon, request one 0.1 A
 /faucet 0xYourFujiAddress
 One active hackathon is selected automatically. If several are running, choose yours with /events.
 Event calendar: https://build.avax.network/events
-One drop per user and address per event. The 5 AVAX pool is shared across all participants and events.
+One drop per user and address per event. Each event has its own 5 AVAX pool, shared by its participants.
 '''
 
 _FAUCET_NETWORK = '''Fuji chain ID: 43113
@@ -34,6 +34,7 @@ These are test tokens with no monetary value. Never send a seed phrase or privat
 Academy also documents test-token access through a Builder Hub account:
 https://build.avax.network/academy/avalanche-l1/avalanche-fundamentals/04-creating-an-l1/02a-claim-testnet-tokens'''
 
+EXPLORER_TX_URL = 'https://explorer-test.avax.network/c-chain/tx/'
 FAUCET = f'{_FAUCET_STEPS}\n{_FAUCET_DROPS}\n{_FAUCET_NETWORK}'
 
 # Shared as a topic card outside hackathons, so it must stay true whenever it is read.
@@ -443,7 +444,9 @@ class Bot:
                     return
                 try:
                     amount = Decimal(str(faucet['drop_avax']))
-                    cap = Decimal(str(faucet['global_cap_avax']))
+                    # global_cap_avax is the old name in existing event JSON.
+                    cap = Decimal(str(faucet['event_cap_avax' if 'event_cap_avax' in faucet
+                                             else 'global_cap_avax']))
                     if (not amount.is_finite() or not cap.is_finite() or amount <= 0
                             or amount > Decimal('0.1') or cap < amount or cap > Decimal(5)):
                         raise ValueError('Unsafe event faucet policy')
@@ -460,7 +463,8 @@ class Bot:
                     reply(str(exc) + '\nhttps://core.app/tools/testnet-faucet/', buttons)
                     return
                 if claim['action'] == 'existing':
-                    receipt = ('\nTx: ' + claim['tx_hash']) if claim.get('tx_hash') else ''
+                    receipt = (('\nTx: ' + EXPLORER_TX_URL + claim['tx_hash'])
+                               if claim.get('tx_hash') else '')
                     reply('A test-AVAX request is already recorded for this event, user or address.'
                           + receipt, buttons)
                     return
@@ -481,9 +485,9 @@ class Bot:
                                   else 'The Wolfie Fuji wallet is temporarily unavailable.')
                         reply(detail + '\nhttps://core.app/tools/testnet-faucet/', buttons)
                     return
-                reply(f'Sent {amount} Fuji AVAX to {address}.\nTx: {result["tx_hash"]}\n'
-                      f'Active Builder Hub event: {window.url}\n'
-                      'Explorer: https://explorer-test.avax.network/c-chain', buttons)
+                reply(f'Sent {amount} Fuji AVAX to {address}.\n'
+                      f'Tx: {EXPLORER_TX_URL}{result["tx_hash"]}\n'
+                      f'Active Builder Hub event: {window.url}', buttons)
                 return
             guide = FAUCET if event else GENERAL_FAUCET
             if private:

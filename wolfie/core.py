@@ -72,7 +72,7 @@ class Catalog:
             }
         return {**result, 'id': window.id, 'name': window.title,
                 'starts': window.starts.isoformat(), 'ends': window.ends.isoformat(),
-                'faucet': {'enabled': True, 'drop_avax': '0.1', 'global_cap_avax': '5'}}
+                'faucet': {'enabled': True, 'drop_avax': '0.1', 'event_cap_avax': '5'}}
 
 
 class Store:
@@ -225,13 +225,13 @@ class Store:
                 'reserved_micro': row['reserved'], 'spent_micro': row['spent']}
 
     def reserve_faucet(self, request_id: str, event: str, user: int, address: str,
-                       amount_wei: int, global_cap_wei: int):
+                       amount_wei: int, event_cap_wei: int):
         if not re.fullmatch(r'0x[0-9a-fA-F]{40}', address):
             raise ValueError('Invalid faucet address')
         address = address.lower()
-        if type(amount_wei) is not int or type(global_cap_wei) is not int:
+        if type(amount_wei) is not int or type(event_cap_wei) is not int:
             raise ValueError('Faucet amounts must be integer wei')
-        if amount_wei <= 0 or global_cap_wei < amount_wei or global_cap_wei > 5 * 10 ** 18:
+        if amount_wei <= 0 or event_cap_wei < amount_wei or event_cap_wei > 5 * 10 ** 18:
             raise ValueError('Invalid faucet limits')
         self.db.execute('BEGIN IMMEDIATE')
         try:
@@ -242,9 +242,10 @@ class Store:
                 self.db.execute('COMMIT')
                 return {'action': 'existing', **dict(existing)}
             committed = self.db.execute('''SELECT COALESCE(SUM(amount_wei),0)
-                FROM faucet_drops WHERE status IN ('reserved','uncertain','confirmed')''').fetchone()[0]
-            if committed + amount_wei > global_cap_wei:
-                raise FaucetLimit('The shared test-AVAX pool has reached its configured limit.')
+                FROM faucet_drops WHERE event=? AND status IN ('reserved','uncertain','confirmed')''',
+                                        (event,)).fetchone()[0]
+            if committed + amount_wei > event_cap_wei:
+                raise FaucetLimit('This event’s test-AVAX pool has reached its configured limit.')
             now = time.time()
             self.db.execute('INSERT INTO faucet_drops VALUES(?,?,?,?,?,NULL,?,?,?)',
                             (request_id, event, user, address, amount_wei,
