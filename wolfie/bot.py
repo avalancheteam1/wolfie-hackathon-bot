@@ -3,7 +3,7 @@
 import hashlib
 import json
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
@@ -512,7 +512,7 @@ class Bot:
         event_question = re.search(r'\b(?:tracks?|prizes?|bount(?:y|ies)|submit|submission|deadlines?|mentors?|judging|scores?|criteria|premi|consegna|scadenza|giudizi|valutazione)\b', text, re.IGNORECASE)
         excerpts = [] if (plain_code_error or event_question) and not network_question else self.knowledge.search(
             text + ' ' + ' '.join(h['content'][:400] for h in history[-2:]))
-        instructions = INSTRUCTIONS + '\nCURRENT_TIME: ' + datetime.now(timezone.utc).isoformat()
+        instructions = INSTRUCTIONS + '\nCURRENT_TIME: ' + datetime.now(UTC).isoformat()
         instructions += '\nSURFACE: ' + ('private' if private else 'group')
         instructions += '\nEVENT_DATA:\n' + json.dumps(event, ensure_ascii=False)
         instructions += '\nSOURCE_EXCERPTS:\n' + json.dumps(

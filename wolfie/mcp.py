@@ -6,7 +6,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import OrderedDict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 from .clients import NoRedirect, ServiceError
@@ -197,7 +197,7 @@ class BuilderHubMCP:
                 end = headers[index + 1].start() if index + 1 < len(headers) else len(text)
                 excerpt = text[match.end():end].strip()[:1800]
                 rows.append({'title': match.group(1)[:180], 'url': url, 'text': excerpt,
-                             'fetched_at': datetime.now(timezone.utc).isoformat(), 'origin': 'builder_hub_mcp'})
+                             'fetched_at': datetime.now(UTC).isoformat(), 'origin': 'builder_hub_mcp'})
                 if len(rows) == limit:
                     break
             partial = False

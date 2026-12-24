@@ -1,7 +1,7 @@
 import json
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -73,8 +73,8 @@ class BotTests(unittest.TestCase):
         self.bot = Bot(self.store, Catalog(Path(__file__).resolve().parents[1] / 'events'),
                        self.kb, self.tg, self.model, {-100}, {1}, 'wolfie_test_bot')
         self.ethrome = EventWindow('73a939b1-6d35-4847-9388-320024638249', 'ETHRome 2026',
-                                   datetime(2026, 1, 1, tzinfo=timezone.utc),
-                                   datetime(2099, 1, 1, tzinfo=timezone.utc))
+                                   datetime(2026, 1, 1, tzinfo=UTC),
+                                   datetime(2099, 1, 1, tzinfo=UTC))
         self.bot.calendar = Mock()
         self.bot.calendar.active_windows.return_value = [self.ethrome]
         self.counter = 0
@@ -206,8 +206,8 @@ class BotTests(unittest.TestCase):
         self.wallet = WalletFixture()
         self.bot.wallet = self.wallet
         self.window = EventWindow('3f8d455d-1eb5-425b-b859-4261a0ff8ad6', 'Live builder event',
-                                  datetime(2026, 1, 1, tzinfo=timezone.utc),
-                                  datetime(2099, 1, 1, tzinfo=timezone.utc))
+                                  datetime(2026, 1, 1, tzinfo=UTC),
+                                  datetime(2099, 1, 1, tzinfo=UTC))
         self.bot.calendar = Mock()
         self.bot.calendar.active_windows.return_value = [self.window]
         event = self.bot.catalog.events['ethrome-2026']

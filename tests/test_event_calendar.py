@@ -3,7 +3,7 @@
 import io
 import json
 import unittest
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import Mock, patch
 
 from wolfie.event_calendar import BuilderHubCalendar, CalendarUnavailable, parse_windows
@@ -35,7 +35,7 @@ class CalendarTests(unittest.TestCase):
     def test_parses_real_flight_dates_and_ignores_text_record_instructions(self):
         windows = parse_windows(page([event()], text='Résumé 🐺\n2:{"initialOngoingEvents":[]}'))
         self.assertEqual(len(windows), 1)
-        self.assertEqual(windows[0].starts, datetime(2026, 9, 21, 3, 30, tzinfo=timezone.utc))
+        self.assertEqual(windows[0].starts, datetime(2026, 9, 21, 3, 30, tzinfo=UTC))
         self.assertEqual(windows[0].url, 'https://build.avax.network/events/' + EVENT_ID)
 
     def test_empty_calendar_is_valid_but_missing_schema_is_unavailable(self):
@@ -60,7 +60,7 @@ class CalendarTests(unittest.TestCase):
               patch('wolfie.event_calendar.datetime') as clock):
             opener.return_value.open.return_value = io.BytesIO(page([event(), other]).encode())
             clock.fromisoformat.side_effect = datetime.fromisoformat
-            clock.now.return_value = datetime(2026, 9, 21, 4, tzinfo=timezone.utc)
+            clock.now.return_value = datetime(2026, 9, 21, 4, tzinfo=UTC)
             self.assertEqual(len(calendar.active_windows()), 2)
             self.assertIsNone(calendar.active())
 
@@ -89,9 +89,9 @@ class CalendarTests(unittest.TestCase):
               patch('wolfie.event_calendar.time.monotonic', return_value=1)):
             opener.return_value.open.return_value = io.BytesIO(page([event()]).encode())
             clock.fromisoformat.side_effect = datetime.fromisoformat
-            for instant, allowed in ((datetime(2026, 9, 21, 3, 29, 59, tzinfo=timezone.utc), False),
-                                     (datetime(2026, 9, 21, 3, 30, tzinfo=timezone.utc), True),
-                                     (datetime(2026, 9, 21, 4, 30, tzinfo=timezone.utc), False)):
+            for instant, allowed in ((datetime(2026, 9, 21, 3, 29, 59, tzinfo=UTC), False),
+                                     (datetime(2026, 9, 21, 3, 30, tzinfo=UTC), True),
+                                     (datetime(2026, 9, 21, 4, 30, tzinfo=UTC), False)):
                 clock.now.return_value = instant
                 self.assertEqual(calendar.active() is not None, allowed)
             self.assertEqual(opener.return_value.open.call_count, 1)
@@ -103,7 +103,7 @@ class CalendarTests(unittest.TestCase):
               patch('wolfie.event_calendar.datetime') as clock):
             opener.return_value.open.return_value = io.BytesIO(html.encode())
             clock.fromisoformat.side_effect = datetime.fromisoformat
-            clock.now.return_value = datetime(2026, 9, 21, 3, 30, tzinfo=timezone.utc)
+            clock.now.return_value = datetime(2026, 9, 21, 3, 30, tzinfo=UTC)
             self.assertIsNotNone(calendar.active())
 
     def test_refresh_failure_discards_old_windows_and_throttles_retry(self):
@@ -113,7 +113,7 @@ class CalendarTests(unittest.TestCase):
               patch('wolfie.event_calendar.time.monotonic') as monotonic):
             opener.return_value.open.side_effect = [io.BytesIO(page([event()]).encode()), OSError()]
             clock.fromisoformat.side_effect = datetime.fromisoformat
-            clock.now.return_value = datetime(2026, 9, 21, 4, tzinfo=timezone.utc)
+            clock.now.return_value = datetime(2026, 9, 21, 4, tzinfo=UTC)
             monotonic.return_value = 1
             self.assertIsNotNone(calendar.active())
             monotonic.return_value = 61
@@ -162,7 +162,7 @@ class CalendarTests(unittest.TestCase):
                   patch('wolfie.event_calendar.datetime') as clock):
                 opener.return_value.open.side_effect = OSError('offline')
                 clock.fromisoformat.side_effect = datetime.fromisoformat
-                clock.now.return_value = datetime(2026, 9, 21, 4, tzinfo=timezone.utc)
+                clock.now.return_value = datetime(2026, 9, 21, 4, tzinfo=UTC)
                 windows = calendar.active_windows()
             self.assertEqual(len(windows), 1)
             self.assertEqual(windows[0].title, 'Fallback Hackathon')
@@ -187,7 +187,7 @@ class CalendarTests(unittest.TestCase):
                   patch('wolfie.event_calendar.datetime') as clock):
                 opener.return_value.open.side_effect = OSError('offline')
                 clock.fromisoformat.side_effect = datetime.fromisoformat
-                clock.now.return_value = datetime(2026, 9, 21, 4, tzinfo=timezone.utc)
+                clock.now.return_value = datetime(2026, 9, 21, 4, tzinfo=UTC)
                 with self.assertRaises(CalendarUnavailable):
                     calendar.active_windows()
             self.assertEqual(calendar.status()['source_mode'], 'unavailable')
