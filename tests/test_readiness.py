@@ -239,6 +239,11 @@ class CheckTests(unittest.TestCase):
         self.raw.routes['/team/pay/HEAD/README.md'] = (200, b'# Pay', {'Content-Length': '500'})
         self.assertEqual(self.sites.readiness().repo('team/pay').run, UNKNOWN)
 
+    def test_a_symlinked_readme_never_reports_something_missing(self):
+        self.sites.raw.routes['/team/pay/HEAD/README.md'] = (200, 'packages/pay/README.md')
+        found = self.sites.readiness().repo('team/pay')
+        self.assertEqual((found.run, found.demo), (UNKNOWN, UNKNOWN))
+
     def test_a_readme_with_a_secret_is_dropped(self):
         key = '0x' + 'ab12' * 16
         self.raw.routes['/team/pay/HEAD/README.md'] = (200, README + 'PRIVATE_KEY=' + key)

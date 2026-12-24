@@ -414,7 +414,7 @@ class Bot:
         second = [button('Check again', 'check')]
         if tracks:
             second.append(button('Choose track', 'tracks'))
-        text, spans = report(found, code, event is not None, track, timing, link)
+        text, spans = report(found, code, bool(tracks), track, timing, link)
         reply(text, [row for row in (first, second) if row], spans)
 
     def track_choice(self, user: int, event_id: str, event, action: str, reply):

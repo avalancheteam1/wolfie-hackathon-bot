@@ -307,6 +307,8 @@ class Readiness:
             status, body, truncated = self._fetch(self.raw, f'/{slug}/HEAD/{filename}', limit=README_BYTES)
             if status == 200:
                 text = body.decode('utf-8', 'replace')
+                if re.fullmatch(r'[\w./-]+\.\w+', text.strip()):
+                    truncated = True  # A symlink: raw serves only the path it points to.
             if status != 404:
                 break
         else:
@@ -388,7 +390,7 @@ def time_line(now: datetime, deadline: datetime | None, ends: datetime):
     return f'Submissions close in {_left(deadline, now)} ({_when(deadline)}).'
 
 
-def report(repo: Repo, contract: str | None, event: bool = False, track: str | None = None,
+def report(repo: Repo, contract: str | None, has_tracks: bool = False, track: str | None = None,
            timing: str = '', link: str = ''):
     """The one reply to /ready, as (text, spans)."""
     mark = {OK: '✅', MISSING: '❌', UNKNOWN: '❔'}
@@ -434,7 +436,7 @@ def report(repo: Repo, contract: str | None, event: bool = False, track: str | N
                      'repeated it or sent it to the AI.')
     lines.append('\n'.join(f'{mark[state]} {text}' for state, text in checks))
     closing = [summary]
-    if event and not track:
+    if has_tracks and not track:
         closing.append('Track: not chosen.')
     if timing:
         closing.append(timing)
