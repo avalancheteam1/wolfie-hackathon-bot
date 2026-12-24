@@ -337,6 +337,51 @@ class BotTests(unittest.TestCase):
         self.assertEqual(self.prompts, [])
         self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM history').fetchone()[0], 0)
 
+    def test_secret_never_reaches_model_search_or_history_on_any_path(self):
+        self.activate()
+        self.dm()
+        self.kb.search = Mock(return_value=[])
+        key = '0x' + 'ab12' * 16
+        words = 'apple banana cherry garden window pencil rocket silver meadow candle forest bridge'
+        secrets = [f'forge create --private-key {key}', f'my private key is {key}',
+                   f'seed phrase: {words}', f'/resources {key}', f'/resources\n{key}',
+                   f'/start {key}', f'/faucet {key}', 'long ' * 4000 + key]
+        surfaces = [{'user': 2, 'chat': 2, 'topic': None}, {'user': 2}]
+        for surface in surfaces:
+            for secret in secrets:
+                if 'topic' not in surface and not secret.startswith('/'):
+                    secret = '@wolfie_test_bot ' + secret
+                with self.subTest(surface=surface, secret=secret[:30]):
+                    self.tg.sent.clear()
+                    self.bot.handle(self.message(secret, **surface))
+                    self.assertEqual(len(self.tg.sent), 1)
+                    reply = self.tg.sent[0]['text']
+                    self.assertIn('did not send it to the AI or save it', reply)
+                    self.assertIn('stop using it', reply)
+                    self.assertIn('cast wallet import fuji-dev --interactive', reply)
+                    self.assertIn('--account fuji-dev', reply)
+                    self.assertNotIn(key, reply)
+                    self.assertNotIn(words, reply)
+        self.kb.search.assert_not_called()
+        self.assertEqual(self.prompts, [])
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM history').fetchone()[0], 0)
+
+    def test_secret_in_private_chat_without_linked_group_is_still_flagged(self):
+        self.bot.handle(self.message('PRIVATE_KEY=0x' + 'ab12' * 16, user=2, chat=2, topic=None))
+        self.assertIn('did not send it', self.tg.sent[-1]['text'])
+
+    def test_untagged_group_secret_is_ignored(self):
+        self.activate()
+        self.bot.handle(self.message('PRIVATE_KEY=0x' + 'ab12' * 16, user=2))
+        self.assertEqual(self.tg.sent, [])
+        self.assertEqual(self.prompts, [])
+
+    def test_labelled_transaction_hash_still_gets_help(self):
+        self.activate()
+        self.dm()
+        self.bot.handle(self.message('why did tx 0x' + 'ab12' * 16 + ' revert?', user=2, chat=2, topic=None))
+        self.assertEqual(len(self.prompts), 1)
+
     def test_unlabelled_experiential_key_is_not_sent_or_stored(self):
         self.activate()
         self.dm()

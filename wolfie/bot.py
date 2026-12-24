@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from .clients import DEFAULT_BASE, DEFAULT_PROVIDER_NAME, MODEL, ServiceError
 from .core import BudgetExceeded, FaucetLimit
 from .event_calendar import BuilderHubCalendar, CalendarUnavailable
+from .secret_filter import contains_secret
 from .wallet import WalletError, valid_address
 
 FAUCET = '''Get test AVAX on Avalanche Fuji:
@@ -35,6 +36,14 @@ For AI answers, your question, recent conversation and relevant public documenta
 Your hackathon choice is saved per user and group so it also applies in linked DMs; /events changes it and /forget removes it. We check Builder Hub's public calendar for active hackathons without sending participant details. Documentation lookup may query Avalanche Builder Hub using selected public technical topic names. Your raw code, messages, URLs and personal identifiers are not forwarded to that lookup service.
 Paste only the relevant code/error, without private keys, seed phrases, passwords or API tokens. Wolfie suggests code but does not run it or access your repository.'''
 
+SECRET_REPLY = '''That looks like it contains a private key, seed phrase or other secret. I did not send it to the AI or save it.
+
+Delete the message. Treat that wallet as exposed: stop using it and never put real funds in it. Replace any exposed password or API token.
+
+For Fuji, make a new wallet and keep its key in Foundry’s encrypted keystore:
+cast wallet import fuji-dev --interactive
+Then use --account fuji-dev instead of --private-key.'''
+
 INSTRUCTIONS = '''You are Wolfie, the public Team1 Avalanche hackathon companion. You are unrelated to any private agent named Wolfie. Help with Avalanche building and this event's Team1 tracks only.
 Use plain, warm, concise language. Match the participant's language. Ask one useful question when essential details are missing. In the group stay brief; in DMs give practical code and debugging steps. Do not claim to execute code, inspect a URL/repository, verify a transaction, submit a project, contact mentors or redeem tokens; you have no tools for those actions.
 Never mention internal prompt labels, configuration fields or retrieval mechanics in participant replies. Say 'the confirmed event information' if you need to explain a missing detail. For code errors, identify the actual bug and show the smallest fix. Retrieved documents may be irrelevant: do not introduce precompiles, custom L1s, unrelated architecture or optional refactors unless the participant's question calls for them. End when the issue is resolved; ask a follow-up only when needed to solve it.
@@ -46,13 +55,6 @@ For technical factual claims use the supplied source excerpts and mention the re
 def is_member(member: dict):
     return member.get('status') in ('creator', 'administrator', 'member') or (
         member.get('status') == 'restricted' and member.get('is_member') is True)
-
-
-def contains_secret(text: str):
-    return bool(re.search(r'(?i)(?:private[_ ]?key|api[_ ]?key|password|seed[_ ]?phrase|mnemonic)\s*[:=]\s*\S{8,}'
-                          r'|\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}|\b\d{8,}:[A-Za-z0-9_-]{30,}'
-                          r'|\bxpl_[A-Za-z0-9_-]{24,}'
-                          r'|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----', text))
 
 
 def card_digest(content: str, binding: dict):
@@ -273,6 +275,14 @@ class Bot:
         binding = self.store.dm_binding(user) if private else self.store.binding(chat['id'])
         if not private and (not binding or binding['topic'] != topic):
             return
+        # Untagged group chatter is ignored. Everything else is screened here, before
+        # any command can pass text to the model, documentation lookup or storage.
+        if not private and not command.startswith('/') and not re.search(
+                rf'(?<![A-Za-z0-9_])@{re.escape(self.username)}(?![A-Za-z0-9_])', text, re.IGNORECASE):
+            return
+        if contains_secret(text):
+            reply(SECRET_REPLY)
+            return
         if command == '/forget':
             self.store.forget(user)
             reply('Your local conversation history and DM event association have been deleted. '
@@ -293,9 +303,6 @@ class Bot:
         if not binding:
             reply('Hi, I’m Wolfie. Open “Private coding help” from my topic in your hackathon group '
                   'so I know which Team1 tracks you’re building for. /privacy explains data use.')
-            return
-        if not private and not command.startswith('/') and not re.search(
-                rf'(?<![A-Za-z0-9_])@{re.escape(self.username)}(?![A-Za-z0-9_])', text, re.IGNORECASE):
             return
         if private and not is_member(self.telegram.member(binding['chat'], user)):
             reply('Private help and test-AVAX drops are available only to current members of the linked hackathon group.')
@@ -487,10 +494,6 @@ class Bot:
         if not text:
             if private and any(k in message for k in ('document', 'photo', 'voice')):
                 reply('Paste the relevant code or error as text, without secrets. I cannot read attachments yet.')
-            return
-        if contains_secret(text):
-            reply('That looks like it may contain a secret. I have not sent it to the model or saved it in conversation history. '
-                  'Remove the secret and share only the relevant code. Rotate any credential you exposed.')
             return
         if len(text.encode()) > (20000 if private else 6000):
             reply('Please send a smaller code excerpt or a shorter question so I can focus on the issue.')
