@@ -509,7 +509,8 @@ class Bot:
             reply('AI help is temporarily unavailable. You can still use /resources, /tracks, /faucet, /submit and /mentor.')
             return
         scope = f'{binding["event"]}:{binding["chat"]}:{user}:{"private" if private else "group"}'
-        history = self.store.history(scope)
+        # Older rows may predate the current filter; never replay a stored secret.
+        history = [h for h in self.store.history(scope) if not contains_secret(h['content'])]
         plain_code_error = private and re.search(r'```|DeclarationError|TypeError|SyntaxError|Traceback|contract\s+\w+', text)
         network_question = re.search(r'\b(?:avalanche|fuji|icm|ictt|teleporter|precompile|subnet|warp|rpc)\b', text, re.IGNORECASE)
         event_question = re.search(r'\b(?:tracks?|prizes?|bount(?:y|ies)|submit|submission|deadlines?|mentors?|judging|scores?|criteria|premi|consegna|scadenza|giudizi|valutazione)\b', text, re.IGNORECASE)

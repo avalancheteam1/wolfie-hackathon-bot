@@ -14,6 +14,7 @@ TOKEN = re.compile(
     r'\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}'          # OpenAI-style API key
     r'|\b\d{8,}:[A-Za-z0-9_-]{30,}'               # Telegram bot token
     r'|\bxpl_[A-Za-z0-9_-]{24,}'                  # Experiential Labs key
+    r'|\b(?:gh[opsur]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})'  # GitHub token
     r'|-----BEGIN [A-Z ]{0,20}PRIVATE KEY-----')  # PEM block
 
 # A label directly assigned a value: NAME=value, "name": "value", --private-key value.

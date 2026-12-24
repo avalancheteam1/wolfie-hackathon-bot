@@ -103,6 +103,20 @@ class BotTests(unittest.TestCase):
         self.assertEqual(self.store.binding(-100)['topic'], 23)
         self.assertIn('@wolfie_test_bot', self.tg.sent[-1]['text'])
 
+    def test_secret_saved_before_the_filter_is_not_replayed_to_the_model(self):
+        self.activate()
+        self.dm()
+        key = '0x' + 'ab12' * 16
+        self.store.remember(f'{self.ethrome.id}:-100:2:private', 2, 'user', 'forge create --private-key ' + key)
+        self.bot.handle(self.message('Why did my deployment fail?', user=2, chat=2, topic=None))
+        self.assertEqual(len(self.prompts), 1)
+        self.assertNotIn(key, json.dumps(self.prompts))
+
+    def test_github_tokens_are_screened(self):
+        from wolfie.secret_filter import contains_secret
+        self.assertTrue(contains_secret('git clone with ghp_' + 'aB3x' * 9))
+        self.assertTrue(contains_secret('github_pat_' + 'aB3x_' * 9))
+
     def test_group_help_explains_tag_requirement(self):
         self.activate()
         self.bot.handle(self.message('/help', user=2))
