@@ -2,13 +2,18 @@ import { spawnSync } from 'node:child_process';
 import process from 'node:process';
 
 import { Evalanche, generateWallet } from 'evalanche';
-import { formatEther, getAddress, parseEther } from 'ethers';
+import { formatEther, getAddress, parseEther, Wallet } from 'ethers';
+
+import { loadKey } from './wallet-key.mjs';
 
 const KEYCHAIN_SERVICE = 'WolfieHackathonBot';
 const KEYCHAIN_ACCOUNT = 'fuji-c-chain';
 const FUJI_CHAIN_ID = 43113;
 const FUJI_RPC = 'https://api.avax-test.network/ext/bc/C/rpc';
 const MAX_DROP_WEI = parseEther('0.1');
+
+// Until this is set nothing was signed, so a failure is safe to release and retry.
+let sending = false;
 
 function fail(code) {
   process.stdout.write(JSON.stringify({ ok: false, error: code }));
@@ -35,7 +40,7 @@ function createKey() {
 }
 
 async function agentFor(privateKey) {
-  // Evalanche 1.13.0's bundled Fuji endpoint currently resolves to a retired
+  // Evalanche's bundled Fuji endpoint has resolved to a retired
   // Routescan route. Keep the SDK signer/policy path and override only the RPC.
   const agent = new Evalanche({ privateKey, network: 'fuji', rpcOverride: FUJI_RPC });
   const network = await agent.provider.getNetwork();
@@ -64,17 +69,35 @@ async function readInput() {
 }
 
 async function main() {
-  if (process.platform !== 'darwin') fail('wallet_unavailable');
+  const keyFile = process.env.WOLFIE_WALLET_KEY_FILE;
+  if (!keyFile && process.platform !== 'darwin') fail('wallet_unavailable');
   const action = process.argv[2];
-  if (!['init', 'info', 'send'].includes(action)) fail('invalid_request');
+  if (!['init', 'info', 'send', 'address'].includes(action)) fail('invalid_request');
   const input = action === 'send' ? await readInput() : {};
   const deadline = typeof input.window_ends === 'string' ? Date.parse(input.window_ends) : NaN;
   if (action === 'send' && (!Number.isFinite(deadline) || Date.now() >= deadline)) fail('window_closed');
-  const privateKey = action === 'init' ? null : readKey();
-  if (action !== 'init' && !privateKey) fail('wallet_unavailable');
-  const key = action === 'init'
-    ? createKey()
-    : { privateKey, isNew: false };
+  const key = loadKey(action, {
+    keyFile,
+    platform: process.platform,
+    keychain: { read: readKey, create: createKey },
+  });
+  if (!key) fail('wallet_unavailable');
+  let signerAddress;
+  try {
+    signerAddress = new Wallet(key.privateKey).address;
+  } catch {
+    fail('wallet_unavailable');
+  }
+  // Offline: the address alone. With a key file, init reports only this.
+  if (action === 'address' || (action === 'init' && keyFile)) {
+    process.stdout.write(JSON.stringify({
+      ok: true,
+      address: signerAddress,
+      chain_id: FUJI_CHAIN_ID,
+      is_new: action === 'init' ? false : undefined,
+    }));
+    return;
+  }
   const agent = await agentFor(key.privateKey);
   const balance = await agent.provider.getBalance(agent.address);
 
@@ -103,7 +126,12 @@ async function main() {
   const feePerGas = fee.maxFeePerGas ?? fee.gasPrice ?? 0n;
   if (balance < amount + 21000n * feePerGas) fail('insufficient_funds');
 
+  // agent.send() hands its decimal AVAX value to a policy check that expects wei
+  // and always throws. Authorize (and simulate) in wei here, then send.
+  await agent.authorizeTransaction({ to: address, valueWei: amount.toString() });
+  agent.setPolicy(null);
   if (Date.now() >= deadline) fail('window_closed');
+  sending = true;
   const result = await agent.send({ to: address, value: formatEther(amount) });
   process.stdout.write(JSON.stringify({
     ok: true,
@@ -113,4 +141,4 @@ async function main() {
   }));
 }
 
-main().catch(() => fail('transaction_uncertain'));
+main().catch(() => fail(sending ? 'transaction_uncertain' : 'wallet_unavailable'));

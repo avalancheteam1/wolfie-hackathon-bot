@@ -11,3 +11,5 @@ state/
 knowledge/snapshot.json
 knowledge/refresh-report.json
 *.log
+*.key
+secrets/

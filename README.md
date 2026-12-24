@@ -12,7 +12,7 @@ An Avalanche/Team1 hackathon companion for Telegram, with dynamic event selectio
 - Remembers each participant's choice across their group and linked DMs. Tracks, submission guidance, conversation history and faucet eligibility follow that event.
 - Responds to explicit commands, buttons and exact bot mentions in approved group topics. Ordinary untagged group messages are ignored.
 - Provides coding help through an env-configurable OpenAI-compatible LLM provider (defaults to DeepSeek V4 Flash on Experiential Labs), with a persistent budget (default $50 global, optional per-event cap) and per-user limits.
-- Offers one 0.1 Fuji AVAX drop per user and destination address per hackathon, with a **5 AVAX cumulative cap across every participant and event**.
+- Offers one 0.1 Fuji AVAX drop per user and destination address per hackathon, from a **5 AVAX pool for each hackathon**, shared by its participants.
 
 Before a message or command reaches the model, documentation lookup or history, Wolfie screens it for private keys, seed phrases and API tokens. A match is not sent or saved, and the reply shows how to use Foundry's encrypted keystore instead. A 64-hex value is accepted only when clearly labelled as a transaction hash, block hash or bytes32 value. The screen is best-effort: a seed phrase with no label is not detected, so never paste secrets.
 
@@ -26,7 +26,7 @@ Group membership rules do not change. General AI use counts against the global b
 
 ## Setup
 
-The companion uses Python 3.12+ and the standard library. Optional token distribution uses Node.js, Evalanche and a dedicated macOS Keychain wallet. Create your own Telegram bot with BotFather and your own Experiential Labs account.
+The companion uses Python 3.12+ and the standard library. Optional token distribution uses Node.js, Evalanche and a dedicated wallet held in the macOS Keychain or in a key file. Create your own Telegram bot with BotFather and your own Experiential Labs account.
 
 ```sh
 cp .env.example .env.local
@@ -55,7 +55,31 @@ python3 -m wolfie faucet-window
 
 `wallet-init` creates a dedicated credential under Keychain service `WolfieHackathonBot`, account `fuji-c-chain`. It does not fund the wallet. Use the displayed address to obtain **Fuji test tokens** from the [Core faucet](https://core.app/tools/testnet-faucet/). Never deposit mainnet assets. Private keys are not written to this repository or Python logs.
 
-The wallet is restricted to Fuji C-Chain (43113) and checks the event expiry before sending. SQLite reserves each drop before signing. Confirmed, reserved and uncertain transfers count toward the shared cap; uncertain outcomes are never retried automatically. Preserve `state/wolfie.sqlite` across restarts and host changes. Transaction fees also consume the wallet's test-AVAX balance.
+The wallet is restricted to Fuji C-Chain (43113) and checks the event expiry before sending. SQLite reserves each drop before signing. Confirmed, reserved and uncertain transfers count toward that event's 5 AVAX pool; uncertain outcomes are never retried automatically. A new event starts a new pool, so total spending across events is limited only by what you put in the wallet: fund it with what you are prepared to give away. The successful reply links to the transaction on the Fuji explorer.
+
+Event JSON names the pool `event_cap_avax`. The old name `global_cap_avax` is still accepted and now means the same per-event pool. Existing databases need no migration. Preserve `state/wolfie.sqlite` across restarts and host changes. Transaction fees also consume the wallet's test-AVAX balance.
+
+### File signer (Linux and Docker)
+
+Set `WOLFIE_WALLET_KEY_FILE` to the absolute path of a file holding one `0x`-prefixed 32-byte hex key. It then replaces the Keychain on every platform. Unset, nothing changes: macOS uses the Keychain and other platforms have no signer.
+
+The file must be a regular file (not a symlink), owned by the user running Wolfie or by root, with **no group or other permissions** (`0600` or `0400`). If any check fails the faucet is unavailable; there is no fallback to the Keychain. Wolfie never creates or changes this file, and `wallet-init` only reports its address.
+
+For Docker Compose on a Linux host, keep the key outside the repository. The container runs as uid 10001 and Compose bind-mounts a file secret with the host file's owner and mode ([it ignores `uid`, `gid` and `mode` for file secrets](https://docs.docker.com/reference/compose-file/services/#secrets)), so give the host file to that uid:
+
+```sh
+sudo install -d -m 0755 /etc/wolfie
+(umask 077; printf '0x%s\n' "$(openssl rand -hex 32)" > wallet.key)  # Fuji-only, new key
+sudo install -o 10001 -g 10001 -m 0400 wallet.key /etc/wolfie/wallet.key
+rm wallet.key
+
+export WOLFIE_WALLET_KEY_HOST_FILE=/etc/wolfie/wallet.key
+docker compose -f compose.yaml -f compose.wallet.yaml build
+docker compose -f compose.yaml -f compose.wallet.yaml run --rm wolfie python -m wolfie wallet-init
+docker compose -f compose.yaml -f compose.wallet.yaml up -d
+```
+
+Fund the reported address with Fuji test tokens only. Keep using both `-f` files for later commands; plain `docker compose up` runs without a signer. With rootless Docker or user-namespace remapping, the host owner must be whichever host uid maps to container uid 10001. Anyone with root or Docker access on the host can read the key.
 
 ## Commands
 
@@ -84,12 +108,13 @@ python3 -m unittest discover -s tests -q
 uvx ruff check wolfie tests
 uvx mypy --check-untyped-defs wolfie
 node --check scripts/evalanche-wallet.mjs
+node --test tests/*.test.mjs
 ```
 
 `wolfie smoke` performs read-only live checks against Builder Hub calendar parsing and (when enabled) the read-only Builder Hub MCP endpoint, without touching Telegram or any wallet credentials. Operators listed in `WOLFIE_OPERATOR_IDS` can run `/status` to inspect global/event budgets, configured LLM metadata (no keys), calendar mode (`live`/`fallback`/`unavailable`), MCP health and faucet wallet summary.
 
 The test suite covers secret screening, routing, event selection, history isolation, calendar failures, expiry, concurrent spending reservations, deduplication and service clients. Tests do not send real Telegram messages or test tokens.
 
-Run exactly one poller per database. The supplied Docker Compose deployment supports the companion, but the optional signer requires the host's macOS Keychain and is unavailable in the Linux container. Populate the documentation snapshot before building, and keep the persistent state volume when deploying updates.
+Run exactly one poller per database. The supplied Docker Compose image includes Node.js and the locked wallet packages. The faucet cannot send from the container until you configure the file signer above; the Keychain is not available there. Populate the documentation snapshot before building, and keep the persistent state volume when deploying updates.
 
 This public repository contains a clean source snapshot. Credentials, participant data, runtime databases, deployment receipts and private operations notes are excluded. The mascot includes Team1 branding; no rights to third-party trademarks are granted by publication.

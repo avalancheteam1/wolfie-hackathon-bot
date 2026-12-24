@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from wolfie.event_calendar import CalendarUnavailable, EventWindow
 
@@ -228,7 +228,7 @@ class BotTests(unittest.TestCase):
         event['public']['faucet'] = {
             'enabled': True,
             'drop_avax': '0.1',
-            'global_cap_avax': '5',
+            'event_cap_avax': '5',
         }
 
     def test_faucet_address_sends_one_bounded_fuji_drop_with_receipt(self):
@@ -317,13 +317,40 @@ class BotTests(unittest.TestCase):
         self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM faucet_drops').fetchone()[0], 0)
         self.assertIn('just closed', self.tg.sent[-1]['text'])
 
-    def test_faucet_new_event_cannot_reset_shared_cap(self):
+    def test_faucet_exhausted_event_does_not_close_another_events_pool(self):
         self.activate()
         self.enable_wallet_faucet()
         self.store.reserve_faucet('old-event', 'old', 99, '0x' + '9' * 40, 5 * 10**18, 5 * 10**18)
         self.bot.handle(self.message('/faucet 0x' + '1' * 40, user=2))
+        self.assertEqual(self.wallet.sent, [('0x' + '1' * 40, '0.1')])
+        self.assertIn('Tx: https://explorer-test.avax.network/c-chain/tx/0x' + 'a' * 64,
+                      self.tg.sent[-1]['text'])
+        self.bot.handle(self.message('/faucet 0x' + '1' * 40, user=2))
+        self.assertIn('https://explorer-test.avax.network/c-chain/tx/0x' + 'a' * 64,
+                      self.tg.sent[-1]['text'])
+        self.assertEqual(len(self.wallet.sent), 1)
+
+    def test_faucet_exhausted_current_event_sends_nothing(self):
+        self.activate()
+        self.enable_wallet_faucet()
+        self.store.reserve_faucet('full', self.window.id, 99, '0x' + '9' * 40, 5 * 10**18, 5 * 10**18)
+        self.bot.handle(self.message('/faucet 0x' + '1' * 40, user=2))
         self.assertEqual(self.wallet.sent, [])
-        self.assertIn('shared test-AVAX pool', self.tg.sent[-1]['text'])
+        self.assertIn('This event’s test-AVAX pool', self.tg.sent[-1]['text'])
+
+    def test_faucet_policy_accepts_old_cap_name_and_keeps_hard_ceilings(self):
+        self.activate()
+        self.enable_wallet_faucet()
+        cases = [({'global_cap_avax': '5'}, True), ({'event_cap_avax': '5'}, True),
+                 ({'event_cap_avax': '5.1'}, False), ({'global_cap_avax': '6'}, False),
+                 ({'event_cap_avax': '5', 'drop_avax': '0.2'}, False), ({}, False)]
+        for number, (policy, allowed) in enumerate(cases, 2):
+            event = {'faucet': {'enabled': True, 'drop_avax': '0.1', **policy}}
+            before = len(self.wallet.sent)
+            with patch.object(self.bot.catalog, 'for_window',
+                              return_value={**self.bot.catalog.for_window(self.window), **event}):
+                self.bot.handle(self.message(f'/faucet 0x{number:040x}', user=number))
+            self.assertEqual(len(self.wallet.sent) - before, int(allowed), policy)
 
     def test_model_failure_retains_reservation(self):
         from wolfie.clients import ServiceError

@@ -8,6 +8,16 @@ import subprocess
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+# The helper gets only these, never the bot's tokens or AI keys. HOME and USER are
+# what /usr/bin/security needs to find the login Keychain.
+HELPER_ENV = ('HOME', 'USER', 'LOGNAME', 'PATH', 'TMPDIR', 'LANG', 'LC_ALL', 'LC_CTYPE',
+              'WOLFIE_WALLET_KEY_FILE')
+
+
+def find_node(configured: str | None = None):
+    return (configured or os.environ.get('WOLFIE_NODE_PATH') or shutil.which('node')
+            or '/opt/homebrew/bin/node')
+
 
 class WalletError(Exception):
     def __init__(self, code: str, *, uncertain: bool):
@@ -21,22 +31,17 @@ def valid_address(address: str):
 
 
 class EvalancheWallet:
-    """Runs the small Node bridge that owns the dedicated Keychain credential."""
+    """Runs the small Node bridge that owns the signer: macOS Keychain or a key file."""
 
     def __init__(self, home: Path, node_path: str | None = None):
         self.home = home.resolve()
-        configured = node_path or os.environ.get('WOLFIE_NODE_PATH')
-        self.node = configured or shutil.which('node') or '/opt/homebrew/bin/node'
+        self.node = find_node(node_path)
         self.helper = self.home / 'scripts/evalanche-wallet.mjs'
 
     def _call(self, action: str, payload=None, timeout=75):
         if not Path(self.node).is_file() or not self.helper.is_file():
             raise WalletError('wallet_unavailable', uncertain=False)
-        env = os.environ.copy()
-        # The helper uses a Wolfie-specific Keychain item. Never let global
-        # Evalanche/Eva credentials influence this wallet.
-        env.pop('AGENT_PRIVATE_KEY', None)
-        env.pop('AGENT_MNEMONIC', None)
+        env = {name: os.environ[name] for name in HELPER_ENV if name in os.environ}
         try:
             result = subprocess.run(
                 [self.node, str(self.helper), action], cwd=self.home,
@@ -61,6 +66,10 @@ class EvalancheWallet:
 
     def init(self):
         return self._call('init', timeout=30)
+
+    def address(self):
+        """Offline signer check: no RPC call."""
+        return self._call('address', timeout=30)
 
     def info(self):
         return self._call('info', timeout=30)

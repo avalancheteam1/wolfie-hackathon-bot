@@ -19,7 +19,7 @@ from .core import CAP_MICRO, Catalog, Store
 from .event_calendar import EVENTS_URL, BuilderHubCalendar, CalendarUnavailable
 from .knowledge import Knowledge, refresh
 from .mcp import BuilderHubMCP
-from .wallet import EvalancheWallet, WalletError
+from .wallet import EvalancheWallet, WalletError, find_node
 
 
 def load_env(path: Path):
@@ -99,7 +99,8 @@ def doctor(home: Path):
             'events_fallback_configured': fallback is not None,
             'events_fallback_exists': bool(fallback and fallback.is_file()),
             'evalanche_helper_present': (home / 'scripts/evalanche-wallet.mjs').is_file(),
-            'node_present': Path(os.environ.get('WOLFIE_NODE_PATH', '/opt/homebrew/bin/node')).is_file(),
+            'node_present': Path(find_node()).is_file(),
+            'wallet_key_file_configured': bool(os.environ.get('WOLFIE_WALLET_KEY_FILE')),
             'models': list(model.prices),
             'budget_usd': cap_micro / 1_000_000,
             'event_budget_usd': (event_cap_micro / 1_000_000 if event_cap_micro is not None else None),
@@ -272,7 +273,7 @@ def main():
                               'topic_reply_policy': 'tag_required',
                               'faucet_window_policy': 'builder_hub_calendar',
                               'event_context_policy': 'per_user_active_hackathon',
-                              'faucet_cap_scope': 'global'}), flush=True)
+                              'faucet_cap_scope': 'per_event'}), flush=True)
             while running:
                 try:
                     updates = tg.call('getUpdates', {'offset': store.offset(), 'timeout': 25,

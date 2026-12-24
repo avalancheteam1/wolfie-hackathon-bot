@@ -150,34 +150,71 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(duplicate_user['action'], 'existing')
         self.assertEqual(duplicate_address['action'], 'existing')
 
-    def test_faucet_cap_counts_all_events_and_all_committed_states(self):
+    def test_faucet_cap_is_per_event_and_counts_all_committed_states(self):
         from wolfie.core import FaucetLimit
         for n, status in enumerate(('reserved', 'uncertain', 'confirmed'), 1):
             request = f'drop-{n}'
-            self.store.reserve_faucet(request, f'event-{n}', n, '0x' + str(n) * 40, 10**18, 5 * 10**18)
+            self.store.reserve_faucet(request, 'event-a', n, '0x' + str(n) * 40, 10**18, 5 * 10**18)
             if status == 'uncertain':
                 self.store.mark_faucet_uncertain(request)
             elif status == 'confirmed':
                 self.store.confirm_faucet(request, '0x' + 'a' * 64)
         other = type(self.store)(self.path)
         self.addCleanup(other.close)
-        other.reserve_faucet('boundary', 'new-event', 4, '0x' + '4' * 40, 2 * 10**18, 5 * 10**18)
+        other.reserve_faucet('boundary', 'event-a', 4, '0x' + '4' * 40, 2 * 10**18, 5 * 10**18)
         with self.assertRaises(FaucetLimit):
-            other.reserve_faucet('over', 'another-event', 5, '0x' + '5' * 40, 1, 5 * 10**18)
+            other.reserve_faucet('over', 'event-a', 5, '0x' + '5' * 40, 1, 5 * 10**18)
+        # A full pool in event A leaves event B's whole pool, for the same user and address.
+        claim = other.reserve_faucet('event-b', 'event-b', 1, '0x' + '1' * 40, 5 * 10**18, 5 * 10**18)
+        self.assertEqual(claim['action'], 'send')
 
-    def test_concurrent_different_events_cannot_overrun_faucet_cap(self):
+    def test_faucet_cap_above_hard_ceiling_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.store.reserve_faucet('big', 'event-a', 1, '0x' + '1' * 40, 1, 5 * 10**18 + 1)
+
+    def test_concurrent_reservations_cannot_overrun_an_event_pool(self):
         from wolfie.core import FaucetLimit, Store
         def reserve(n):
             db = Store(self.path)
             try:
-                db.reserve_faucet(f'request-{n}', f'event-{n}', n, f'0x{n:040x}', 3 * 10**18, 5 * 10**18)
-                return True
+                db.reserve_faucet(f'request-{n}', f'event-{n % 2}', n, f'0x{n:040x}', 10**18, 5 * 10**18)
+                return n % 2
             except FaucetLimit:
-                return False
+                return None
             finally:
                 db.close()
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            self.assertEqual(sum(pool.map(reserve, (1, 2))), 1)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(reserve, range(16)))
+        self.assertEqual((results.count(0), results.count(1)), (5, 5))
+
+    def test_legacy_faucet_rows_keep_counting_for_their_own_event(self):
+        import sqlite3
+
+        from wolfie.core import FaucetLimit, Store
+        path = self.path.with_name('legacy.sqlite')
+        db = sqlite3.connect(path)
+        # The faucet schema as it shipped under the lifetime cap.
+        db.executescript('''
+            CREATE TABLE faucet_drops(request_id TEXT PRIMARY KEY, event TEXT NOT NULL,
+                user INTEGER NOT NULL, address TEXT NOT NULL, amount_wei INTEGER NOT NULL,
+                tx_hash TEXT, status TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL);
+            CREATE UNIQUE INDEX faucet_event_user ON faucet_drops(event,user);
+            CREATE UNIQUE INDEX faucet_event_address ON faucet_drops(event,address);
+        ''')
+        for n, status in enumerate(('reserved', 'uncertain', 'confirmed'), 1):
+            db.execute('INSERT INTO faucet_drops VALUES(?,?,?,?,?,NULL,?,0,0)',
+                       (f'old-{n}', 'old-event', n, f'0x{n:040x}', 10**18, status))
+        db.commit()
+        db.close()
+        store = Store(path)
+        self.addCleanup(store.close)
+        self.assertEqual(store.faucet_summary('old-event')['committed_wei'], 3 * 10**18)
+        with self.assertRaises(FaucetLimit):
+            store.reserve_faucet('more', 'old-event', 4, '0x' + '4' * 40, 3 * 10**18, 5 * 10**18)
+        self.assertEqual(store.reserve_faucet('again', 'old-event', 2, '0x' + '5' * 40,
+                                              10**17, 5 * 10**18)['status'], 'uncertain')
+        self.assertEqual(store.reserve_faucet('new', 'new-event', 1, f'0x{1:040x}',
+                                              5 * 10**18, 5 * 10**18)['action'], 'send')
 
     def test_uncertain_faucet_drop_survives_restart_and_blocks_replay(self):
         address = '0x' + '1' * 40

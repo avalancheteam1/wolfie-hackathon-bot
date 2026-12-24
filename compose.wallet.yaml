@@ -1,0 +1,11 @@
+# Opt-in file signer: docker compose -f compose.yaml -f compose.wallet.yaml up -d
+# The host key file must be owned by uid 10001 with mode 0400; see the README.
+services:
+  wolfie:
+    environment:
+      WOLFIE_WALLET_KEY_FILE: /run/secrets/wolfie_wallet_key
+    secrets:
+      - wolfie_wallet_key
+secrets:
+  wolfie_wallet_key:
+    file: ${WOLFIE_WALLET_KEY_HOST_FILE:?set it to the host path of the wallet key file}

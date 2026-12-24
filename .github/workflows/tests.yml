@@ -16,6 +16,43 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: python -m unittest discover -s tests -q
+  wallet:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node --check scripts/evalanche-wallet.mjs
+      - run: node --check scripts/wallet-key.mjs
+      - run: node --test tests/*.test.mjs
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      COMPOSE: docker compose -f compose.yaml -f compose.ci.yaml
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare a configuration with no secrets and no network
+        run: |
+          : > .env.local
+          printf 'services:\n  wolfie:\n    network_mode: none\n' > compose.ci.yaml
+      - run: $COMPOSE build
+      - name: Doctor and helper without a key
+        run: |
+          $COMPOSE run --rm -T wolfie python -m wolfie doctor
+          $COMPOSE run --rm -T wolfie python - nokey < tests/container_smoke.py
+      - name: Helper with a throwaway key
+        run: |
+          export WOLFIE_WALLET_KEY_HOST_FILE="$RUNNER_TEMP/throwaway.key"
+          python3 -c 'import secrets; print("0x" + secrets.token_hex(32))' > "$WOLFIE_WALLET_KEY_HOST_FILE"
+          sudo chown 10001:10001 "$WOLFIE_WALLET_KEY_HOST_FILE"
+          sudo chmod 0400 "$WOLFIE_WALLET_KEY_HOST_FILE"
+          $COMPOSE -f compose.wallet.yaml run --rm -T wolfie python - key < tests/container_smoke.py
+          sudo chmod 0444 "$WOLFIE_WALLET_KEY_HOST_FILE"
+          $COMPOSE -f compose.wallet.yaml run --rm -T wolfie python - rejected < tests/container_smoke.py
+          sudo rm -f "$WOLFIE_WALLET_KEY_HOST_FILE"
   lint:
     runs-on: ubuntu-latest
     steps:

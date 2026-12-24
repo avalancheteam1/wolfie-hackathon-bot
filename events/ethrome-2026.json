@@ -73,8 +73,8 @@
     "faucet": {
       "enabled": true,
       "drop_avax": "0.1",
-      "global_cap_avax": "5",
-      "policy": "Drops open only while a live Builder Hub event is running. One confirmed or uncertain drop per Telegram user and destination address per Builder Hub event; 5 AVAX total across all participants and events."
+      "event_cap_avax": "5",
+      "policy": "Drops open only while a live Builder Hub event is running. One confirmed or uncertain drop per Telegram user and destination address per Builder Hub event; 5 AVAX total per Builder Hub event, shared by its participants."
     },
     "judging_enhancements": "Interoperability, token transfer, privacy and policy features are optional project ideas, not additional requirements or guaranteed tie-break bonuses. Projects are evaluated with the Builder Hub judging method.",
     "workshop": {
