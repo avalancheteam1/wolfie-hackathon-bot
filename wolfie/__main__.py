@@ -6,9 +6,7 @@ import json
 import os
 import re
 import signal
-import sqlite3
 import sys
-import time
 from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -16,6 +14,7 @@ from pathlib import Path
 from .bot import FAUCET, Bot, validate_https_url
 from .clients import ModelClient, ServiceError
 from .core import CAP_MICRO, Catalog, Store
+from .dispatch import Dispatcher, Stop, poll
 from .event_calendar import EVENTS_URL, BuilderHubCalendar, CalendarUnavailable
 from .knowledge import Knowledge, refresh
 from .mcp import BuilderHubMCP
@@ -259,13 +258,10 @@ def main():
                   model_client, allowed, operators,
                   identity['username'], EvalancheWallet(home), calendar=calendar,
                   fuji_mcp_url=_fuji_mcp_url())
-        running = True
-        def stop(*_):
-            nonlocal running
-            running = False
+        stop = Stop()
         signal.signal(signal.SIGINT, stop)
         signal.signal(signal.SIGTERM, stop)
-        failures = 0
+        dispatcher = Dispatcher(bot.handle)
         try:
             print(json.dumps({'status': 'polling', 'bot_id': identity['id'], 'username': identity['username'],
                               'all_groups_admin': all_admin,
@@ -274,26 +270,13 @@ def main():
                               'faucet_window_policy': 'builder_hub_calendar',
                               'event_context_policy': 'per_user_active_hackathon',
                               'faucet_cap_scope': 'per_event'}), flush=True)
-            while running:
-                try:
-                    updates = tg.call('getUpdates', {'offset': store.offset(), 'timeout': 25,
-                                      'limit': 20, 'allowed_updates': ['message', 'callback_query']}, timeout=35)
-                    for update in updates:
-                        if not running:
-                            break
-                        try:
-                            bot.handle(update)
-                        except (ServiceError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
-                            # Claims and unknown reservations remain durable; never retry blind.
-                            print(json.dumps({'update_id': update.get('update_id'),
-                                              'error_type': type(exc).__name__}), flush=True)
-                    failures = 0
-                    store.prune()
-                except ServiceError:
-                    failures += 1
-                    print(json.dumps({'status': 'poll_error', 'attempt': failures}), flush=True)
-                    time.sleep(min(2 ** min(failures, 5), 30))
+            poll(tg, store, dispatcher, stop)
         finally:
+            unfinished = dispatcher.close()
+            if unfinished:
+                print(json.dumps({'status': 'drain_timeout', 'unfinished': unfinished}), flush=True)
+                # A handler is still using the stores: exit without closing them.
+                os._exit(1)
             kb.close()
             store.close()
 

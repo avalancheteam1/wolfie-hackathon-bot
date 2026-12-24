@@ -157,8 +157,8 @@ class SharedCardTests(unittest.TestCase):
                     release.wait(5)
                 return super().call(method, payload)
         tg = Slow()
-        bot = Bot(store, None, None, tg, None, {-100}, set(), 'wolfie_test_bot', calendar=object())
-        binding = {'chat': -100, 'topic': 23, 'event': 'e', 'token': 't'}
+        bot = Bot(store, None, None, tg, None, {-100123}, set(), 'wolfie_test_bot', calendar=object())
+        binding = {'chat': -100123, 'topic': 23, 'event': 'e', 'token': 't'}
 
         def press():
             bot.shared_card({'message_id': 1}, binding, '/tracks', 'Tracks')
@@ -171,7 +171,7 @@ class SharedCardTests(unittest.TestCase):
             first.result()
             second.result()
         texts = [m['text'] for m in tg.sent]
-        self.assertEqual(texts, ['Tracks', 'Open the existing details: https://t.me/c//1001'])
+        self.assertEqual(texts, ['Tracks', 'Open the existing details: https://t.me/c/123/1001'])
 
 
 if __name__ == '__main__':
