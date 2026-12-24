@@ -1,7 +1,7 @@
 import json
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -73,8 +73,8 @@ class BotTests(unittest.TestCase):
         self.bot = Bot(self.store, Catalog(Path(__file__).resolve().parents[1] / 'events'),
                        self.kb, self.tg, self.model, {-100}, {1}, 'wolfie_test_bot')
         self.ethrome = EventWindow('73a939b1-6d35-4847-9388-320024638249', 'ETHRome 2026',
-                                   datetime(2026, 1, 1, tzinfo=timezone.utc),
-                                   datetime(2099, 1, 1, tzinfo=timezone.utc))
+                                   datetime(2026, 1, 1, tzinfo=UTC),
+                                   datetime(2099, 1, 1, tzinfo=UTC))
         self.bot.calendar = Mock()
         self.bot.calendar.active_windows.return_value = [self.ethrome]
         self.counter = 0
@@ -102,6 +102,20 @@ class BotTests(unittest.TestCase):
         self.assertEqual(self.store.binding(-100)['event'], 'dynamic')
         self.assertEqual(self.store.binding(-100)['topic'], 23)
         self.assertIn('@wolfie_test_bot', self.tg.sent[-1]['text'])
+
+    def test_secret_saved_before_the_filter_is_not_replayed_to_the_model(self):
+        self.activate()
+        self.dm()
+        key = '0x' + 'ab12' * 16
+        self.store.remember(f'{self.ethrome.id}:-100:2:private', 2, 'user', 'forge create --private-key ' + key)
+        self.bot.handle(self.message('Why did my deployment fail?', user=2, chat=2, topic=None))
+        self.assertEqual(len(self.prompts), 1)
+        self.assertNotIn(key, json.dumps(self.prompts))
+
+    def test_github_tokens_are_screened(self):
+        from wolfie.secret_filter import contains_secret
+        self.assertTrue(contains_secret('git clone with ghp_' + 'aB3x' * 9))
+        self.assertTrue(contains_secret('github_pat_' + 'aB3x_' * 9))
 
     def test_group_help_explains_tag_requirement(self):
         self.activate()
@@ -206,8 +220,8 @@ class BotTests(unittest.TestCase):
         self.wallet = WalletFixture()
         self.bot.wallet = self.wallet
         self.window = EventWindow('3f8d455d-1eb5-425b-b859-4261a0ff8ad6', 'Live builder event',
-                                  datetime(2026, 1, 1, tzinfo=timezone.utc),
-                                  datetime(2099, 1, 1, tzinfo=timezone.utc))
+                                  datetime(2026, 1, 1, tzinfo=UTC),
+                                  datetime(2099, 1, 1, tzinfo=UTC))
         self.bot.calendar = Mock()
         self.bot.calendar.active_windows.return_value = [self.window]
         event = self.bot.catalog.events['ethrome-2026']
@@ -336,6 +350,51 @@ class BotTests(unittest.TestCase):
         self.bot.handle(self.message('PRIVATE_KEY=0x' + '1' * 64, user=2, chat=2, topic=None))
         self.assertEqual(self.prompts, [])
         self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM history').fetchone()[0], 0)
+
+    def test_secret_never_reaches_model_search_or_history_on_any_path(self):
+        self.activate()
+        self.dm()
+        self.kb.search = Mock(return_value=[])
+        key = '0x' + 'ab12' * 16
+        words = 'apple banana cherry garden window pencil rocket silver meadow candle forest bridge'
+        secrets = [f'forge create --private-key {key}', f'my private key is {key}',
+                   f'seed phrase: {words}', f'/resources {key}', f'/resources\n{key}',
+                   f'/start {key}', f'/faucet {key}', 'long ' * 4000 + key]
+        surfaces = [{'user': 2, 'chat': 2, 'topic': None}, {'user': 2}]
+        for surface in surfaces:
+            for secret in secrets:
+                if 'topic' not in surface and not secret.startswith('/'):
+                    secret = '@wolfie_test_bot ' + secret
+                with self.subTest(surface=surface, secret=secret[:30]):
+                    self.tg.sent.clear()
+                    self.bot.handle(self.message(secret, **surface))
+                    self.assertEqual(len(self.tg.sent), 1)
+                    reply = self.tg.sent[0]['text']
+                    self.assertIn('did not send it to the AI or save it', reply)
+                    self.assertIn('stop using it', reply)
+                    self.assertIn('cast wallet import fuji-dev --interactive', reply)
+                    self.assertIn('--account fuji-dev', reply)
+                    self.assertNotIn(key, reply)
+                    self.assertNotIn(words, reply)
+        self.kb.search.assert_not_called()
+        self.assertEqual(self.prompts, [])
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM history').fetchone()[0], 0)
+
+    def test_secret_in_private_chat_without_linked_group_is_still_flagged(self):
+        self.bot.handle(self.message('PRIVATE_KEY=0x' + 'ab12' * 16, user=2, chat=2, topic=None))
+        self.assertIn('did not send it', self.tg.sent[-1]['text'])
+
+    def test_untagged_group_secret_is_ignored(self):
+        self.activate()
+        self.bot.handle(self.message('PRIVATE_KEY=0x' + 'ab12' * 16, user=2))
+        self.assertEqual(self.tg.sent, [])
+        self.assertEqual(self.prompts, [])
+
+    def test_labelled_transaction_hash_still_gets_help(self):
+        self.activate()
+        self.dm()
+        self.bot.handle(self.message('why did tx 0x' + 'ab12' * 16 + ' revert?', user=2, chat=2, topic=None))
+        self.assertEqual(len(self.prompts), 1)
 
     def test_unlabelled_experiential_key_is_not_sent_or_stored(self):
         self.activate()

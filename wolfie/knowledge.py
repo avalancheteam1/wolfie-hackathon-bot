@@ -6,7 +6,7 @@ import re
 import sqlite3
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit, urlunsplit
@@ -129,7 +129,7 @@ def refresh(seeds: list, destination: Path, limit=200, fetcher=fetch):
                 if error:
                     errors.append({'url': url, 'error': error})
                     continue
-                stamp = datetime.now(timezone.utc).isoformat()
+                stamp = datetime.now(UTC).isoformat()
                 digest = hashlib.sha256(text.encode()).hexdigest()
                 changed += int(pages.get(url, {}).get('sha256') != digest)
                 pages[url] = {'url': url, 'title': text.splitlines()[0][:180], 'text': text,
@@ -139,7 +139,7 @@ def refresh(seeds: list, destination: Path, limit=200, fetcher=fetch):
     temp = destination.with_suffix('.tmp')
     temp.write_text(json.dumps(list(pages.values()), ensure_ascii=False))
     temp.replace(destination)
-    report = {'fetched_at': datetime.now(timezone.utc).isoformat(), 'attempted': len(visited),
+    report = {'fetched_at': datetime.now(UTC).isoformat(), 'attempted': len(visited),
               'pages': len(pages), 'changed': changed, 'retained': sum(p['url'] in pages for p in old),
               'remaining_discovered': len(set(queue) - visited), 'errors': errors,
               'by_source': {label: sum(predicate(url) for url in pages) for label, predicate in {

@@ -1,0 +1,144 @@
+import time
+import unittest
+
+from wolfie.secret_filter import contains_secret
+
+# Built at run time so that nothing here resembles a real credential.
+KEY = '0x' + 'ab12' * 16
+BARE = 'cd34' * 16
+ADDRESS = '0x' + 'ef56' * 10
+WORDS = ['apple', 'banana', 'cherry', 'garden', 'window', 'pencil', 'rocket', 'silver',
+         'meadow', 'candle', 'forest', 'bridge', 'orange', 'planet', 'ladder', 'pocket',
+         'button', 'castle', 'dragon', 'feather', 'guitar', 'hammer', 'island', 'jungle']
+
+
+def phrase(count, sep=' '):
+    return sep.join(WORDS[:count])
+
+
+SECRETS = {
+    'env assignment': f'PRIVATE_KEY={KEY}',
+    'env without 0x': f'DEPLOYER_PRIVATE_KEY={BARE}',
+    'flag space': f'forge create src/C.sol:C --private-key {KEY}',
+    'flag equals': f'cast send --private-key={KEY}',
+    'flag continuation': f'forge create --private-key \\\n  {BARE}',
+    'flag truncated key': 'cast send --private-key 0xab12ab12ab12',
+    'sentence': f'my private key is {KEY}',
+    'italian key': f'la mia chiave privata è {KEY}',
+    'italian assignment': 'chiave privata: ab12ab12ab12',
+    'json': f'{{"privateKey": "{KEY}"}}',
+    'json short value': '{"privateKey": "ab12ab12ab12"}',
+    'hardhat': f'networks: {{ fuji: {{ accounts: ["{KEY}"] }} }}',
+    'hardhat second': f'accounts: [process.env.PRIVATE_KEY, "{KEY}"]',
+    'env fallback': f'const k = process.env.PRIVATE_KEY || "{KEY}"',
+    'mnemonic flag': f'cast wallet address --mnemonic "{phrase(12)}"',
+    'mnemonic flag opaque': 'cast send --mnemonic "abcd1234efgh"',
+    'broadcast': f'vm.startBroadcast({KEY});',
+    'broadcast cast': f'vm.startBroadcast(uint256({KEY}));',
+    'unlabelled': KEY,
+    'unlabelled bare': BARE,
+    'unlabelled in text': f'why does this fail {KEY}',
+    'solidity key': f'bytes32 privateKey = {KEY};',
+    'solidity pk': f'bytes32 constant pk = {KEY};',
+    'solidity deployer': f'bytes32 deployer = {KEY};',
+    'key hash wording': f'my private key, hash: {KEY}',
+    'hash then key': f'tx hash {KEY} and my key {KEY}',
+    'hash then key newline': f'tx hash: {KEY}\n{KEY}',
+    'hash word far away': f'the tx failed when I signed with {KEY}',
+    'password': 'password=hunterhunter2',
+    'password dollar': 'password: $uperSecret123',
+    'api key': 'API_KEY = "abcd1234abcd1234"',
+    'two labels': 'api_key=process.env.KEY,password=hunterhunter2',
+    'openai': 'sk-' + 'test' * 8,
+    'telegram': '1' * 9 + ':' + 'a' * 35,
+    'experiential': 'xpl_' + 'testonly' * 8,
+    'pem': '-----BEGIN ' + 'EC PRIVATE KEY-----',
+    'pem encrypted': '-----BEGIN ' + 'ENCRYPTED PRIVATE KEY-----',
+    'resources': f'/resources {KEY}',
+    'long message': 'x ' * 9000 + KEY,
+    **{f'seed {n}': f'my seed phrase is {phrase(n)}' for n in (12, 15, 18, 21, 24)},
+    'mnemonic label': f'mnemonic: {phrase(12)}.',
+    'recovery phrase': f'Recovery phrase\n{phrase(12, chr(10))}',
+    'numbered': 'seed words: ' + ' '.join(f'{n}. {w}' for n, w in enumerate(WORDS[:12], 1)),
+    'comma list': f'secret recovery phrase = "{phrase(12, ", ")}"',
+    'numbered tight': 'seed: ' + ' '.join(f'{n}.{w}' for n, w in enumerate(WORDS[:12], 1)),
+    'password next line': 'password:\nhunterhunter2',
+    'italian seed': f'frase segreta: {phrase(12)}',
+    'italian seed mixed': f'il mio seed è {phrase(12)}',
+    'italian recovery': f'frase di recupero {phrase(12).upper()}',
+}
+
+HARMLESS = {
+    'tx hash': f'tx hash: {KEY}',
+    'tx': f'why did tx {KEY} revert?',
+    'transaction': f'this transaction failed: {KEY}',
+    'transaction hash sentence': f'the transaction hash of my deploy is {KEY}',
+    'camel case': f'{{"transactionHash": "{KEY}", "blockHash": "{KEY}"}}',
+    'receipt columns': f'blockHash            {KEY}\ntransactionHash      {KEY}',
+    'foundry output': f'Hash: {KEY}\nTransaction: {KEY}',
+    'block hash': f'block hash {KEY}',
+    'italian tx': f'la transazione {KEY} è fallita',
+    'italian hash': f'hash della transazione: {KEY}',
+    'bytes32 value': f'bytes32 value = {KEY}',
+    'role': f'bytes32 public constant MINTER_ROLE = {KEY};',
+    'domain': f'bytes32 constant DOMAIN_SEPARATOR = {KEY};',
+    'bytes32 call': f'bytes32({KEY})',
+    'merkle root': f'merkle root is {KEY}',
+    'topic': f'topic0: {KEY}',
+    'topics list': f'"topics": [\n  "{KEY}",\n  "{KEY}",\n  "{KEY}"\n]',
+    'explorer': f'https://testnet.snowtrace.io/tx/{KEY}',
+    'explorer path': f'see https://explorer-test.avax.network/c-chain/block/{KEY} please',
+    'address': f'my address is {ADDRESS}',
+    'faucet': f'/faucet {ADDRESS}',
+    'calldata': '0xa9059cbb' + '0' * 128,
+    'signature': '0x' + 'ab' * 65,
+    'shell env': 'forge create --private-key $PRIVATE_KEY src/C.sol:C',
+    'shell env braces': 'PRIVATE_KEY=${PRIVATE_KEY}',
+    'shell env quoted': 'cast send --private-key="$PK_1"',
+    'node env': 'accounts: [process.env.PRIVATE_KEY]',
+    'node env assigned': 'const privateKey = process.env.PRIVATE_KEY;',
+    'python env': 'private_key = os.getenv("PRIVATE_KEY")',
+    'forge env': 'uint256 deployerPrivateKey = vm.envUint("PRIVATE_KEY");',
+    'powershell env': '$privateKey = $env:PRIVATE_KEY',
+    'empty env template': 'PRIVATE_KEY=\nRPC_URL=https://api.avax-test.network/ext/bc/C/rpc',
+    'generator': 'const privateKey = generatePrivateKey()',
+    'type': 'function load(privateKey: string) {}',
+    'placeholder': 'PRIVATE_KEY=your_private_key_here',
+    'angle placeholder': '--private-key <PRIVATE_KEY>',
+    'mnemonic env': 'cast send --mnemonic "$MNEMONIC"',
+    'question': 'What is a private key and how do I keep it safe?',
+    'flag question': 'what does --private-key override in forge create?',
+    'keystore': 'cast wallet import fuji-dev --interactive then use --account fuji-dev',
+    'seed question': ('What is a seed phrase and how should I back it up so that nobody else '
+                      'can ever read it from my laptop?'),
+    'italian question': 'Come posso proteggere la mia frase segreta e la chiave privata del wallet?',
+    'seed round': 'We raised a seed round. Can you help with our demo video for the hackathon?',
+    'eleven words': f'seed phrase {phrase(11)}',
+}
+
+
+class SecretFilterTests(unittest.TestCase):
+    def test_secrets_are_blocked(self):
+        for name, text in SECRETS.items():
+            with self.subTest(name):
+                self.assertTrue(contains_secret(text))
+
+    def test_ordinary_builder_text_is_allowed(self):
+        for name, text in HARMLESS.items():
+            with self.subTest(name):
+                self.assertFalse(contains_secret(text))
+
+    def test_adversarial_20kb_input_is_fast(self):
+        def fill(unit):
+            return (unit * (20000 // len(unit) + 1))[:20000]
+        cases = [fill(unit) for unit in (
+            'a', '1', ' ', 'sk-', 'seed ', 'mnemonic ', 'password', 'password=', 'private_key: $A ',
+            '--private-key ', '-----BEGIN ', 'tx is ', 'bytes32 ', 'hash' * 9 + ' ', f'tx {KEY} ',
+            f'{KEY},', 'seed abc abc abc abc abc abc abc abc abc abc abc and ')]
+        cases += ['password' + ' ' * 20000, 'tx' + ' ' * 20000 + KEY, fill('a') + KEY,
+                  '--private-key ' + 'a' * 20000, 'tx ' + fill('is ') + KEY]
+        for text in cases:
+            with self.subTest(text[:30]):
+                started = time.perf_counter()
+                contains_secret(text)
+                self.assertLess(time.perf_counter() - started, 1.0)

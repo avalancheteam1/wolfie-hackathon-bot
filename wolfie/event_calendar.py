@@ -6,7 +6,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from uuid import UUID
@@ -160,7 +160,7 @@ def parse_windows(html: str):
 
 def load_fallback_windows(path: Path, now: datetime | None = None):
     """Load an operator-pinned fallback manifest. Must include a future expires_at."""
-    current = now if now is not None else datetime.now(timezone.utc)
+    current = now if now is not None else datetime.now(UTC)
     if path.is_symlink() or not path.is_file():
         raise CalendarUnavailable('Fallback event manifest is unavailable')
     raw = path.read_bytes()
@@ -227,7 +227,7 @@ class BuilderHubCalendar:
             self.windows = []
             self.failed = True
             self.source_mode = 'unavailable'
-            self.last_checked_at = datetime.now(timezone.utc).isoformat()
+            self.last_checked_at = datetime.now(UTC).isoformat()
             try:
                 request = urllib.request.Request(EVENTS_URL, headers={
                     'User-Agent': 'Wolfie/1.0 (Builder Hub event eligibility)',
@@ -260,7 +260,7 @@ class BuilderHubCalendar:
                 self.expires = time.monotonic() + CACHE_SECONDS
         if self.failed:
             raise CalendarUnavailable('Builder Hub event calendar is temporarily unavailable')
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         return [event for event in self.windows if event.starts <= now < event.ends]
 
     def active(self):
