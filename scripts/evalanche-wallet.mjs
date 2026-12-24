@@ -2,7 +2,9 @@ import { spawnSync } from 'node:child_process';
 import process from 'node:process';
 
 import { Evalanche, generateWallet } from 'evalanche';
-import { formatEther, getAddress, parseEther } from 'ethers';
+import { formatEther, getAddress, parseEther, Wallet } from 'ethers';
+
+import { loadKey } from './wallet-key.mjs';
 
 const KEYCHAIN_SERVICE = 'WolfieHackathonBot';
 const KEYCHAIN_ACCOUNT = 'fuji-c-chain';
@@ -64,17 +66,35 @@ async function readInput() {
 }
 
 async function main() {
-  if (process.platform !== 'darwin') fail('wallet_unavailable');
+  const keyFile = process.env.WOLFIE_WALLET_KEY_FILE;
+  if (!keyFile && process.platform !== 'darwin') fail('wallet_unavailable');
   const action = process.argv[2];
-  if (!['init', 'info', 'send'].includes(action)) fail('invalid_request');
+  if (!['init', 'info', 'send', 'address'].includes(action)) fail('invalid_request');
   const input = action === 'send' ? await readInput() : {};
   const deadline = typeof input.window_ends === 'string' ? Date.parse(input.window_ends) : NaN;
   if (action === 'send' && (!Number.isFinite(deadline) || Date.now() >= deadline)) fail('window_closed');
-  const privateKey = action === 'init' ? null : readKey();
-  if (action !== 'init' && !privateKey) fail('wallet_unavailable');
-  const key = action === 'init'
-    ? createKey()
-    : { privateKey, isNew: false };
+  const key = loadKey(action, {
+    keyFile,
+    platform: process.platform,
+    keychain: { read: readKey, create: createKey },
+  });
+  if (!key) fail('wallet_unavailable');
+  let signerAddress;
+  try {
+    signerAddress = new Wallet(key.privateKey).address;
+  } catch {
+    fail('wallet_unavailable');
+  }
+  // Offline: the address alone. With a key file, init reports only this.
+  if (action === 'address' || (action === 'init' && keyFile)) {
+    process.stdout.write(JSON.stringify({
+      ok: true,
+      address: signerAddress,
+      chain_id: FUJI_CHAIN_ID,
+      is_new: action === 'init' ? false : undefined,
+    }));
+    return;
+  }
   const agent = await agentFor(key.privateKey);
   const balance = await agent.provider.getBalance(agent.address);
 

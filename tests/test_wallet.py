@@ -52,6 +52,19 @@ class WalletTests(unittest.TestCase):
                 '0x' + '1' * 40, '0.1', window_ends='2020-01-01T00:00:00Z')
         self.assertFalse(raised.exception.uncertain)
 
+    def test_helper_environment_is_an_allowlist(self):
+        from wolfie.wallet import EvalancheWallet
+        secrets = ('TELEGRAM_BOT_TOKEN', 'EXPLABS_API_KEY', 'WOLFIE_LLM_API_KEY', 'AGENT_PRIVATE_KEY',
+                   'AGENT_MNEMONIC', 'NODE_OPTIONS', 'SOME_UNLISTED_SECRET')
+        allowed = {'HOME': '/home/w', 'USER': 'w', 'PATH': '/usr/bin',
+                   'WOLFIE_WALLET_KEY_FILE': '/run/secrets/wolfie_wallet_key'}
+        response = SimpleNamespace(returncode=0, stdout='{"ok":true,"address":"0x' + '1' * 40 + '"}')
+        with (patch.dict(os.environ, {**allowed, **dict.fromkeys(secrets, 'sentinel')}, clear=True),
+              patch('wolfie.wallet.subprocess.run', return_value=response) as run):
+            EvalancheWallet(ROOT, node_path='/bin/sh').address()
+        self.assertEqual(run.call_args.kwargs['env'], allowed)
+        self.assertEqual(run.call_args.args[0][-1], 'address')
+
 
 if __name__ == '__main__':
     unittest.main()
