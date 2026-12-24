@@ -18,6 +18,8 @@ Before a message or command reaches the model, documentation lookup or history, 
 
 The public calendar is cached for 60 seconds. Each request checks timezone-aware start/end dates. Expired choices are cleared. A calendar failure keeps saved choices and, unless a valid, unexpired operator-pinned fallback manifest is configured via `WOLFIE_EVENTS_FALLBACK_FILE`, switches to general mode. Selection is self-declared participation, not proof of event registration.
 
+AI answers carry 👍, 👎 and **It failed** buttons. Each participant has one current vote per answer; only the answer ID, event, user ID, vote and time are stored, never message text, and `/forget` deletes them. **It failed** also asks, once, for the exact error (in the topic it points to private help). Operators see totals for their selected event in `/status`. Long answers are split into several messages and code is shown as code.
+
 ## General mode
 
 When no hackathon is running, or the calendar cannot be verified, AI help, `/help`, `/start`, `/resources` and `/starter` keep working, and bare `/faucet` shows the public faucet guide. `/tracks`, `/submit`, `/mentor`, `/events` and `/faucet 0xAddress` explain why they are unavailable; no Wolfie drop is reserved or sent. The model is told that no hackathon is confirmed and receives no tracks, prizes, deadlines, mentors or submission rules.
@@ -105,7 +107,7 @@ Fund the reported address with Fuji test tokens only. Keep using both `-f` files
 | `/starter` | Fuji workshop-to-hackathon checklist (plus optional `WOLFIE_FUJI_MCP_URL` handoff) |
 | `/resources topic` | Search Avalanche documentation |
 | `/privacy` | Data handling |
-| `/forget` | Delete local conversations, DM association and event choice |
+| `/forget` | Delete local conversations, feedback votes, DM association and event choice |
 
 Faucet and spending records survive `/forget` to preserve limits. Questions and selected public references are sent to the configured inference provider; review that provider's current billing and data policies. This project does not guarantee a perpetual free inference tier.
 

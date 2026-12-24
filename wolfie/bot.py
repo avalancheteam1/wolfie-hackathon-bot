@@ -53,7 +53,7 @@ UNVERIFIED = ('I could not verify the Builder Hub hackathons, so I can’t confi
               'Please try again shortly.')
 
 PRIVACY = '''Wolfie is a separate Team1 hackathon bot. Questions in its group topic are public; DM conversations stay separate from group replies and other participants.
-For AI answers, your question, recent conversation, any message of mine you reply to and relevant public documentation are sent to Experiential Labs to run DeepSeek V4 Flash. On the current free route this model is advertised as zero-data-retention enforceable; provider retention rules are separate from Wolfie's own storage. Local conversation history expires after seven days; /forget deletes yours now. We retain minimal usage and update IDs to enforce the event budget. Test-AVAX requests retain your Telegram user ID, destination address, amount, status and transaction hash to prevent duplicate drops and audit the event pool; /forget does not delete those transaction records.
+For AI answers, your question, recent conversation, any message of mine you reply to and relevant public documentation are sent to Experiential Labs to run DeepSeek V4 Flash. On the current free route this model is advertised as zero-data-retention enforceable; provider retention rules are separate from Wolfie's own storage. Local conversation history expires after seven days; /forget deletes yours now. The 👍, 👎 and “It failed” buttons store only your vote, the answer ID, the event, your user ID and the time, with no message text; /forget deletes your votes. We retain minimal usage and update IDs to enforce the event budget. Test-AVAX requests retain your Telegram user ID, destination address, amount, status and transaction hash to prevent duplicate drops and audit the event pool; /forget does not delete those transaction records.
 Your hackathon choice is saved per user and group so it also applies in linked DMs; /events changes it and /forget removes it; it is also cleared once the calendar shows that hackathon has ended. AI help also works when no hackathon is confirmed: it gets no event details, and that history is kept apart from event conversations. We check Builder Hub's public calendar for active hackathons without sending participant details. Documentation lookup may query Avalanche Builder Hub using selected public technical topic names. Your raw code, messages, URLs and personal identifiers are not forwarded to that lookup service.
 Paste only the relevant code/error, without private keys, seed phrases, passwords or API tokens. Wolfie suggests code but does not run it or access your repository.'''
 
@@ -77,6 +77,11 @@ For technical factual claims use the supplied source excerpts and mention the re
 def is_member(member: dict):
     return member.get('status') in ('creator', 'administrator', 'member') or (
         member.get('status') == 'restricted' and member.get('is_member') is True)
+
+
+def feedback_row(answer: str):
+    return [{'text': label, 'callback_data': f'fb:{vote}:{answer}'}
+            for label, vote in (('👍', 'up'), ('👎', 'down'), ('It failed', 'failed'))]
 
 
 def card_digest(content: str, binding: dict):
@@ -218,6 +223,7 @@ class Bot:
                 'fuji_mcp_host': urlsplit(self.fuji_mcp_url).hostname if self.fuji_mcp_url else None,
             },
             'faucet': faucet_info,
+            'feedback': self.store.feedback_totals(event_id),
         }
 
     def buttons(self, binding, private=False):
@@ -277,10 +283,13 @@ class Bot:
                     raise
         if callback and message_id and binding['event'] != GENERAL_EVENT:
             # Keep shortcuts resolving the clicking participant's current event.
+            # An AI answer keeps its feedback buttons.
+            votes = [row for row in (message.get('reply_markup') or {}).get('inline_keyboard', [])
+                     if str(row[0].get('callback_data', '')).startswith('fb:')]
             try:
                 self.telegram.call('editMessageReplyMarkup', {'chat_id': chat,
                     'message_id': message['message_id'],
-                    'reply_markup': {'inline_keyboard': self.buttons(binding)}})
+                    'reply_markup': {'inline_keyboard': votes + self.buttons(binding)}})
             except ServiceError:
                 pass  # Never create another card because keyboard refresh failed.
         elif not callback and action != 'send':
@@ -288,12 +297,68 @@ class Bot:
                     else 'Details are temporarily unavailable. Please try again later.')
             self.telegram.send(chat, text, topic=topic, reply_to=message['message_id'])
 
+    def feedback(self, callback: dict):
+        """A vote on an AI answer. Needs only stored state, so it outlives restarts and the event."""
+        def toast(text):
+            try:
+                self.telegram.call('answerCallbackQuery', {'callback_query_id': callback['id'], 'text': text})
+            except ServiceError:
+                pass
+
+        parsed = re.fullmatch(r'fb:(up|down|failed):(\d{1,20})', callback.get('data', ''))
+        sender = callback.get('from') or {}
+        user = sender.get('id')
+        message = callback.get('message') or {}
+        chat = message.get('chat') or {}
+        answer = self.store.answer(parsed[2]) if parsed else None
+        private = chat.get('type') == 'private'
+        binding = None
+        if parsed and answer and user and not sender.get('is_bot') and 'message_id' in message:
+            if private:
+                allowed = answer['user'] == user == chat.get('id')
+                binding = self.store.dm_binding(user)
+            else:
+                binding = self.store.binding(chat.get('id'))
+                allowed = bool(binding and chat.get('id') in self.allowed_chats
+                               and message.get('message_thread_id') == binding['topic'])
+        else:
+            allowed = False
+        if not parsed or not answer or not allowed:
+            toast('That feedback button is not available here.')
+            return
+        vote = parsed[1]
+        self.store.vote(parsed[2], answer['event'], user, vote)
+        toast('Noted.' if vote == 'failed' else 'Thanks for the feedback.')
+        if vote != 'failed' or not self.store.claim_failure_reply(parsed[2], user):
+            return
+        mentor = ''
+        if binding and binding['chat'] in self.allowed_chats:
+            try:
+                windows = self.calendar.active_windows()
+            except CalendarUnavailable:
+                windows = []
+            selected = self.store.event_choice(user, binding['chat'])
+            if len(windows) == 1 or any(w.id == selected for w in windows):
+                mentor = ' If you are still stuck, /mentor shows where to find human help.'
+        if private:
+            self.telegram.send(chat['id'], 'Sorry that did not work. Send me the exact error, the command you ran '
+                               'and what you expected to happen.' + mentor, reply_to=message['message_id'])
+        else:
+            assert binding is not None
+            self.telegram.send(chat['id'], 'Sorry that did not work. Open private coding help and send the exact '
+                               'error, the command you ran and what you expected to happen.' + mentor,
+                               topic=binding['topic'], reply_to=message['message_id'],
+                               buttons=self.buttons(binding)[-1:])
+
     def handle(self, update: dict):
         if not self.store.claim(update['update_id']):
             return
         callback = update.get('callback_query')
         if callback:
             data = callback.get('data', '')
+            if data.startswith('fb:'):
+                self.feedback(callback)
+                return
             selection = re.fullmatch(r'(pick|events):(\d+):([0-9a-f-]{36}|\d{1,4})', data)
             if data not in ('/tracks', '/faucet', '/events', '/starter') and not selection:
                 return
@@ -373,7 +438,7 @@ class Bot:
             return
         if command == '/forget':
             self.store.forget(user)
-            reply('Your local conversation history and DM event association have been deleted. '
+            reply('Your local conversation history, feedback votes and DM event association have been deleted. '
                   'Usage records remain for the budget. Reopen private help from the event topic to continue.')
             return
         if command == '/privacy':
@@ -685,4 +750,4 @@ class Bot:
             answer += '\n\nReferences consulted:\n' + '\n'.join(links)
         self.store.remember(scope, user, 'user', text)
         self.store.remember(scope, user, 'assistant', result['text'])
-        reply(answer, buttons, spans)
+        reply(answer, [feedback_row(usage_id), *buttons], spans)
