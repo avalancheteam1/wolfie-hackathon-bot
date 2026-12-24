@@ -12,6 +12,9 @@ const FUJI_CHAIN_ID = 43113;
 const FUJI_RPC = 'https://api.avax-test.network/ext/bc/C/rpc';
 const MAX_DROP_WEI = parseEther('0.1');
 
+// Until this is set nothing was signed, so a failure is safe to release and retry.
+let sending = false;
+
 function fail(code) {
   process.stdout.write(JSON.stringify({ ok: false, error: code }));
   process.exit(1);
@@ -37,7 +40,7 @@ function createKey() {
 }
 
 async function agentFor(privateKey) {
-  // Evalanche 1.13.0's bundled Fuji endpoint currently resolves to a retired
+  // Evalanche's bundled Fuji endpoint has resolved to a retired
   // Routescan route. Keep the SDK signer/policy path and override only the RPC.
   const agent = new Evalanche({ privateKey, network: 'fuji', rpcOverride: FUJI_RPC });
   const network = await agent.provider.getNetwork();
@@ -123,7 +126,12 @@ async function main() {
   const feePerGas = fee.maxFeePerGas ?? fee.gasPrice ?? 0n;
   if (balance < amount + 21000n * feePerGas) fail('insufficient_funds');
 
+  // agent.send() hands its decimal AVAX value to a policy check that expects wei
+  // and always throws. Authorize (and simulate) in wei here, then send.
+  await agent.authorizeTransaction({ to: address, valueWei: amount.toString() });
+  agent.setPolicy(null);
   if (Date.now() >= deadline) fail('window_closed');
+  sending = true;
   const result = await agent.send({ to: address, value: formatEther(amount) });
   process.stdout.write(JSON.stringify({
     ok: true,
@@ -133,4 +141,4 @@ async function main() {
   }));
 }
 
-main().catch(() => fail('transaction_uncertain'));
+main().catch(() => fail(sending ? 'transaction_uncertain' : 'wallet_unavailable'));
