@@ -17,6 +17,7 @@ services:
     cap_drop:
       - ALL
     mem_limit: 384m
-    stop_grace_period: 55s
+    # Above the 90 s Wolfie takes at most to finish accepted updates.
+    stop_grace_period: 100s
 volumes:
   wolfie-state:

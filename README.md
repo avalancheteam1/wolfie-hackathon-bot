@@ -42,6 +42,16 @@ Set `TELEGRAM_EXPECTED_BOT_ID`, `WOLFIE_ALLOWED_CHAT_IDS` and `WOLFIE_OPERATOR_I
 
 Group/topic admission is independent of event selection. Existing event packs are optional curated public context, used only when their exact Builder Hub event URL matches the selected active hackathon. The included ETHRome pack is a historical example, not the default current event.
 
+## Concurrency and stopping
+
+Different participants are served in parallel by eight workers; one participant's messages and button presses are handled in arrival order. Faucet sends take turns, one at a time. With 100 updates waiting or running, Wolfie stops polling and Telegram holds the rest.
+
+"typing…" shows while an AI answer is being prepared. When Telegram answers a call with HTTP 429 and asks for 30 seconds or less, Wolfie waits and retries it at most twice. Timeouts and server errors are never retried, because the message may already have been sent.
+
+SIGTERM or Ctrl-C ends the long poll, finishes the accepted updates and then closes the database, waiting at most 90 seconds. If work is still running then, Wolfie logs how many updates are unfinished and exits. The Compose `stop_grace_period` leaves room for this.
+
+Accepted limit: after a hard crash, a `SIGKILL` or an expired stop limit, updates that were received but not started are lost, because Telegram already counts them as delivered. A normal stop does not lose them. Ask again if Wolfie never answered; no update is processed twice.
+
 ## Optional Fuji wallet
 
 On macOS, with Node.js installed:

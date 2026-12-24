@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -37,6 +38,8 @@ class EvalancheWallet:
         self.home = home.resolve()
         self.node = find_node(node_path)
         self.helper = self.home / 'scripts/evalanche-wallet.mjs'
+        # One signer means one nonce sequence: sends take turns.
+        self.sending = threading.Lock()
 
     def _call(self, action: str, payload=None, timeout=75):
         if not Path(self.node).is_file() or not self.helper.is_file():
@@ -46,7 +49,7 @@ class EvalancheWallet:
             result = subprocess.run(
                 [self.node, str(self.helper), action], cwd=self.home,
                 input=json.dumps(payload or {}), capture_output=True, text=True,
-                timeout=timeout, check=False, env=env,
+                timeout=timeout, check=False, env=env, process_group=0,
             )
         except (OSError, subprocess.TimeoutExpired):
             raise WalletError('wallet_unavailable', uncertain=action == 'send') from None
@@ -83,5 +86,7 @@ class EvalancheWallet:
             raise WalletError('invalid_amount', uncertain=False) from None
         if not amount.is_finite() or amount <= 0 or amount > Decimal('0.1'):
             raise WalletError('invalid_amount', uncertain=False)
-        return self._call('send', {'address': address, 'amount_avax': str(amount),
-                                   'window_ends': window_ends})
+        # The helper checks window_ends when it starts, so after any wait here.
+        with self.sending:
+            return self._call('send', {'address': address, 'amount_avax': str(amount),
+                                       'window_ends': window_ends})

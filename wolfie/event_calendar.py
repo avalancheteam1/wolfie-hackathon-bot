@@ -2,12 +2,14 @@
 
 import json
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from html.parser import HTMLParser
+from http.client import HTTPException
 from pathlib import Path
 from uuid import UUID
 
@@ -215,14 +217,21 @@ class BuilderHubCalendar:
         self.source_mode = 'unused'
         self.last_error: str | None = None
         self.last_checked_at: str | None = None
+        # Held through a refresh, so simultaneous requests share one fetch.
+        self.lock = threading.Lock()
 
     def status(self):
-        return {'source_mode': self.source_mode,
-                'fallback_configured': self.fallback_path is not None,
-                'last_error': self.last_error,
-                'last_checked_at': self.last_checked_at}
+        with self.lock:
+            return {'source_mode': self.source_mode,
+                    'fallback_configured': self.fallback_path is not None,
+                    'last_error': self.last_error,
+                    'last_checked_at': self.last_checked_at}
 
     def active_windows(self):
+        with self.lock:
+            return self._active_windows()
+
+    def _active_windows(self):
         if time.monotonic() >= self.expires:
             self.windows = []
             self.failed = True
@@ -241,7 +250,7 @@ class BuilderHubCalendar:
                 self.failed = False
                 self.source_mode = 'live'
                 self.last_error = None
-            except (OSError, ValueError, ServiceError, CalendarUnavailable) as exc:
+            except (OSError, ValueError, HTTPException, ServiceError, CalendarUnavailable) as exc:
                 self.last_error = type(exc).__name__
                 if self.fallback_path is not None:
                     try:

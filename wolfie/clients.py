@@ -3,9 +3,11 @@
 import json
 import math
 import os
+import time
 import urllib.error
 import urllib.request
 from decimal import ROUND_CEILING, Decimal, InvalidOperation
+from http.client import HTTPException
 from urllib.parse import urlsplit
 
 # Experiential catalog list prices, USD per million tokens. V4 Flash's free
@@ -19,9 +21,11 @@ PRICES = {MODEL: (0.042, 0.085)}
 
 
 class ServiceError(Exception):
-    def __init__(self, message, *, code=None):
+    def __init__(self, message, *, code=None, retry_after=None):
         super().__init__(message)
         self.code = code
+        # Seconds a 429 asked us to wait, when the service said.
+        self.retry_after = retry_after
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -43,20 +47,24 @@ def post_json(url: str, payload: dict, headers=None, timeout=45):
             return result
     except urllib.error.HTTPError as exc:
         code = exc.code
-        reason = None
+        reason = retry_after = None
         try:
             # Classify known failures without exposing provider bodies or credentials.
             raw = exc.read(8193)
             if code in (402, 429) and len(raw) <= 8192:
-                error = json.loads(raw).get('error')
+                body = json.loads(raw)
+                error, parameters = body.get('error'), body.get('parameters')
                 if isinstance(error, dict) and error.get('code') == 'insufficient_quota':
                     reason = 'insufficient_quota'
-        except (OSError, ValueError, AttributeError):
+                wait = parameters.get('retry_after') if isinstance(parameters, dict) else None
+                if code == 429 and type(wait) is int and wait >= 0:
+                    retry_after = wait
+        except (OSError, ValueError, AttributeError, HTTPException):
             pass
         finally:
             exc.close()
-        raise ServiceError(f'Service HTTP {code}', code=reason) from None
-    except (OSError, ValueError):
+        raise ServiceError(f'Service HTTP {code}', code=reason, retry_after=retry_after) from None
+    except (OSError, ValueError, HTTPException):
         raise ServiceError('Service request failed or returned invalid JSON') from None
 
 
@@ -244,7 +252,21 @@ class Telegram:
         self.base = base + '/bot' + token
 
     def call(self, method: str, payload=None, timeout=45):
-        result = post_json(self.base + '/' + method, payload or {}, timeout=timeout)
+        # "typing…" is disposable: short timeout and never worth waiting for.
+        typing = method == 'sendChatAction'
+        retries = 0 if typing else 2
+        while True:
+            try:
+                result = post_json(self.base + '/' + method, payload or {},
+                                   timeout=5 if typing else timeout)
+                break
+            except ServiceError as exc:
+                # Only a 429 with a short wait is a definite "not done". Timeouts and
+                # 5xx have unknown outcomes, so retrying them could send twice.
+                if not retries or exc.retry_after is None or exc.retry_after > 30:
+                    raise
+                retries -= 1
+                time.sleep(exc.retry_after)
         if result.get('ok') is not True:
             raise ServiceError('Telegram rejected the request')
         return result.get('result')

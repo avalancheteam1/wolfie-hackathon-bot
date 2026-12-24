@@ -4,7 +4,9 @@ import json
 import re
 import secrets
 import sqlite3
+import threading
 import time
+from functools import wraps
 from pathlib import Path
 
 CAP_MICRO = 50_000_000
@@ -20,6 +22,15 @@ class BudgetExceeded(Exception):
 
 class FaucetLimit(Exception):
     pass
+
+
+def _locked(method):
+    """Workers share one connection, so a whole method (with its transaction) runs alone."""
+    @wraps(method)
+    def locked(self, *args, **kwargs):
+        with self.lock:
+            return method(self, *args, **kwargs)
+    return locked
 
 
 class Catalog:
@@ -85,7 +96,8 @@ class Store:
         self.cap_micro = cap_micro
         self.event_cap_micro = event_cap_micro
         path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(path, timeout=10, isolation_level=None)
+        self.lock = threading.RLock()
+        self.db = sqlite3.connect(path, timeout=10, isolation_level=None, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.execute('PRAGMA journal_mode=WAL')
         self.db.execute('PRAGMA synchronous=FULL')
@@ -119,14 +131,17 @@ class Store:
         if 'explicit' not in {row['name'] for row in self.db.execute('PRAGMA table_info(event_choices)')}:
             self.db.execute('ALTER TABLE event_choices ADD COLUMN explicit INTEGER NOT NULL DEFAULT 0')
 
+    @_locked
     def close(self):
         self.db.close()
 
+    @_locked
     def card(self, chat: int, topic: int, kind: str):
         row = self.db.execute('SELECT * FROM info_cards WHERE chat=? AND topic=? AND kind=?',
                               (chat, topic, kind)).fetchone()
         return dict(row) if row else None
 
+    @_locked
     def claim_card(self, chat: int, topic: int, kind: str, digest: str):
         """Reserve before sending. An uncertain first send must never be replayed."""
         self.db.execute('BEGIN IMMEDIATE')
@@ -150,6 +165,7 @@ class Store:
             self.db.execute('ROLLBACK')
             raise
 
+    @_locked
     def finish_card(self, chat: int, topic: int, kind: str, message_id: int, digest: str):
         if type(message_id) is not int or message_id <= 0:
             raise ValueError('Invalid Telegram card message ID')
@@ -159,53 +175,66 @@ class Store:
         if cursor.rowcount != 1:
             raise ValueError('No outstanding card publication')
 
+    @_locked
     def release_card_edit(self, chat: int, topic: int, kind: str):
         # Editing is safe to retry on the same message; never turn it into a fresh send.
         self.db.execute("""UPDATE info_cards SET status='ready' WHERE chat=? AND topic=? AND kind=?
             AND status='editing' AND message_id IS NOT NULL""", (chat, topic, kind))
 
+    @_locked
     def bind(self, chat: int, topic: int, event: str):
         self.db.execute('''INSERT INTO bindings VALUES(?,?,?,?) ON CONFLICT(chat)
             DO UPDATE SET topic=excluded.topic,event=excluded.event,token=excluded.token''',
                         (chat, topic, event, secrets.token_urlsafe(18)))
 
+    @_locked
     def binding(self, chat: int):
         row = self.db.execute('SELECT * FROM bindings WHERE chat=?', (chat,)).fetchone()
         return dict(row) if row else None
 
+    @_locked
     def binding_token(self, token: str):
         row = self.db.execute('SELECT * FROM bindings WHERE token=?', (token,)).fetchone()
         return dict(row) if row else None
 
+    @_locked
     def set_dm(self, user: int, chat: int):
         self.db.execute('INSERT OR REPLACE INTO dm VALUES(?,?)', (user, chat))
 
+    @_locked
     def event_choice(self, user: int, chat: int):
         row = self.db.execute('SELECT event FROM event_choices WHERE user=? AND chat=?', (user, chat)).fetchone()
         return row['event'] if row else None
 
+    @_locked
     def event_choice_is_explicit(self, user: int, chat: int):
         row = self.db.execute('SELECT explicit FROM event_choices WHERE user=? AND chat=?', (user, chat)).fetchone()
         return bool(row and row['explicit'])
 
+    @_locked
     def choose_event(self, user: int, chat: int, event: str, *, explicit=True):
         self.db.execute('INSERT OR REPLACE INTO event_choices(user,chat,event,explicit) VALUES(?,?,?,?)',
                         (user, chat, event, int(explicit)))
 
+    @_locked
     def clear_event_choice(self, user: int, chat: int):
         self.db.execute('DELETE FROM event_choices WHERE user=? AND chat=?', (user, chat))
 
+    @_locked
     def dm_binding(self, user: int):
         row = self.db.execute('SELECT chat FROM dm WHERE user=?', (user,)).fetchone()
         return self.binding(row['chat']) if row else None
 
+    @_locked
     def claim(self, update: int):
         cursor = self.db.execute('INSERT OR IGNORE INTO updates VALUES(?,?)', (update, time.time()))
         return cursor.rowcount == 1
 
+    @_locked
     def offset(self):
         return self.db.execute('SELECT COALESCE(MAX(id)+1,0) FROM updates').fetchone()[0]
 
+    @_locked
     def budget(self):
         row = self.db.execute('''SELECT COALESCE(SUM(COALESCE(actual,reserved)),0) committed,
             COALESCE(SUM(CASE WHEN actual IS NULL THEN reserved ELSE 0 END),0) reserved,
@@ -215,6 +244,7 @@ class Store:
                 'reserved_micro': row['reserved'], 'spent_micro': row['spent'],
                 'stopped': bool(self.db.execute("SELECT 1 FROM flags WHERE key='budget_stop'").fetchone())}
 
+    @_locked
     def event_budget(self, event: str):
         since = time.time() - GENERAL_WINDOW_SECONDS if event == GENERAL_EVENT else 0
         row = self.db.execute('''SELECT COALESCE(SUM(COALESCE(actual,reserved)),0) committed,
@@ -224,6 +254,7 @@ class Store:
                 'committed_micro': row['committed'],
                 'reserved_micro': row['reserved'], 'spent_micro': row['spent']}
 
+    @_locked
     def reserve_faucet(self, request_id: str, event: str, user: int, address: str,
                        amount_wei: int, event_cap_wei: int):
         if not re.fullmatch(r'0x[0-9a-fA-F]{40}', address):
@@ -259,6 +290,7 @@ class Store:
                 self.db.execute('ROLLBACK')
             raise
 
+    @_locked
     def confirm_faucet(self, request_id: str, tx_hash: str):
         if not re.fullmatch(r'0x[0-9a-fA-F]{64}', tx_hash):
             raise ValueError('Invalid faucet transaction hash')
@@ -267,14 +299,17 @@ class Store:
         if cursor.rowcount != 1:
             raise ValueError('No reserved faucet request')
 
+    @_locked
     def mark_faucet_uncertain(self, request_id: str):
         self.db.execute('''UPDATE faucet_drops SET status='uncertain',updated=?
             WHERE request_id=? AND status='reserved' ''', (time.time(), request_id))
 
+    @_locked
     def release_faucet(self, request_id: str):
         self.db.execute("DELETE FROM faucet_drops WHERE request_id=? AND status='reserved'",
                         (request_id,))
 
+    @_locked
     def faucet_summary(self, event: str):
         row = self.db.execute('''SELECT COUNT(*) count,COALESCE(SUM(amount_wei),0) committed_wei,
             SUM(CASE WHEN status='confirmed' THEN 1 ELSE 0 END) confirmed,
@@ -283,6 +318,7 @@ class Store:
                               (event,)).fetchone()
         return dict(row)
 
+    @_locked
     def reserve(self, usage_id: str, event: str, user: int, amount: int,
                 user_cap: int = 3_000_000):
         if type(amount) is not int or amount <= 0:
@@ -320,6 +356,7 @@ class Store:
             self.db.execute('ROLLBACK')
             raise
 
+    @_locked
     def settle(self, usage_id: str, actual: int, receipt=None):
         if type(actual) is not int or actual < 0:
             raise ValueError('Invalid usage amount')
@@ -341,6 +378,7 @@ class Store:
             self.db.execute('ROLLBACK')
             raise
 
+    @_locked
     def remember(self, scope: str, user: int, role: str, content: str):
         if role not in ('user', 'assistant'):
             raise ValueError('Invalid history role')
@@ -350,14 +388,17 @@ class Store:
             (SELECT id FROM history WHERE scope=? ORDER BY id DESC LIMIT 8)''', (scope, scope))
         self.prune()
 
+    @_locked
     def prune(self):
         self.db.execute('DELETE FROM history WHERE created<?', (time.time() - 7 * 86400,))
 
+    @_locked
     def history(self, scope: str):
         self.prune()
         rows = self.db.execute('SELECT role,content FROM history WHERE scope=? ORDER BY id', (scope,))
         return [dict(row) for row in rows]
 
+    @_locked
     def forget(self, user: int):
         self.db.execute('DELETE FROM history WHERE user=?', (user,))
         self.db.execute('DELETE FROM dm WHERE user=?', (user,))
