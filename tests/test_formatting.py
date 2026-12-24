@@ -3,6 +3,8 @@
 import time
 import unittest
 
+import test_bot
+
 from wolfie.clients import MODEL, ModelClient, ServiceError, Telegram
 from wolfie.formatting import LIMIT, render, split
 
@@ -172,6 +174,37 @@ class TruncatedAnswerTests(unittest.TestCase):
             text = model.complete(model.payload(MODEL, '', [], 100))['text']
         self.assertEqual(one(text)[1], [('pre', 'let a')])
         self.assertIn('length limit', one(text)[0])
+
+
+class BotFormattingTests(unittest.TestCase):
+    message = test_bot.BotTests.message
+    activate = test_bot.BotTests.activate
+    dm = test_bot.BotTests.dm
+
+    def setUp(self):
+        test_bot.BotTests.setUp(self)
+        self.model.complete = lambda payload: {'text': self.answer, 'cost_micro': 1}
+        self.answer = '**Fuji** `43113`\n```js\nlet a'
+        self.tg_calls = RecordingTelegram()
+        self.tg.send = self.tg_calls.send
+        self.activate()
+
+    def test_ai_answers_are_converted_but_references_and_history_are_not(self):
+        self.bot.handle(self.message('@wolfie_test_bot What is Fuji?', user=2))
+        sent = self.tg_calls.calls[-1]
+        self.assertTrue(sent['text'].startswith('Fuji 43113\nlet a\n\nReferences consulted:\n[1] https://'))
+        self.assertEqual([(e['type'], covered(sent['text'], e)) for e in sent['entities']],
+                         [('bold', 'Fuji'), ('code', '43113'), ('pre', 'let a')])
+        stored = self.store.history(f'{self.ethrome.id}:-100:2:group')
+        self.assertEqual(stored[-1]['content'], self.answer)
+
+    def test_static_text_is_not_converted_and_the_secret_reply_shows_the_command_as_code(self):
+        self.bot.handle(self.message('/help', user=2))
+        self.assertNotIn('entities', self.tg_calls.calls[-1])
+        self.bot.handle(self.message('/help PRIVATE_KEY=0x' + 'ab12' * 16, user=2))
+        sent = self.tg_calls.calls[-1]
+        self.assertEqual([(e['type'], covered(sent['text'], e)) for e in sent['entities']],
+                         [('code', 'cast wallet import fuji-dev --interactive')])
 
 
 if __name__ == '__main__':
