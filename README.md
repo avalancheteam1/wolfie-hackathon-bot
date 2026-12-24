@@ -7,6 +7,7 @@ An Avalanche/Team1 hackathon companion for Telegram, with dynamic event selectio
 ## What it does
 
 - Reads active public hackathons from [Avalanche Builder Hub](https://build.avax.network/events).
+- Keeps helping between hackathons, or when the calendar cannot be verified, without any event details.
 - Automatically uses the sole active hackathon; asks each participant to choose when several are running. `/events` changes the choice.
 - Remembers each participant's choice across their group and linked DMs. Tracks, submission guidance, conversation history and faucet eligibility follow that event.
 - Responds to explicit commands, buttons and exact bot mentions in approved group topics. Ordinary untagged group messages are ignored.
@@ -15,7 +16,13 @@ An Avalanche/Team1 hackathon companion for Telegram, with dynamic event selectio
 
 Before a message or command reaches the model, documentation lookup or history, Wolfie screens it for private keys, seed phrases and API tokens. A match is not sent or saved, and the reply shows how to use Foundry's encrypted keystore instead. A 64-hex value is accepted only when clearly labelled as a transaction hash, block hash or bytes32 value. The screen is best-effort: a seed phrase with no label is not detected, so never paste secrets.
 
-The public calendar is cached for 60 seconds. Each request checks timezone-aware start/end dates. Expired choices are cleared; calendar failures pause event-specific help and token distribution unless a valid, unexpired operator-pinned fallback manifest is configured via `WOLFIE_EVENTS_FALLBACK_FILE`. Selection is self-declared participation, not proof of event registration.
+The public calendar is cached for 60 seconds. Each request checks timezone-aware start/end dates. Expired choices are cleared. A calendar failure keeps saved choices and, unless a valid, unexpired operator-pinned fallback manifest is configured via `WOLFIE_EVENTS_FALLBACK_FILE`, switches to general mode. Selection is self-declared participation, not proof of event registration.
+
+## General mode
+
+When no hackathon is running, or the calendar cannot be verified, AI help, `/help`, `/start`, `/resources` and `/starter` keep working, and bare `/faucet` shows the public faucet guide. `/tracks`, `/submit`, `/mentor`, `/events` and `/faucet 0xAddress` explain why they are unavailable; no Wolfie drop is reserved or sent. The model is told that no hackathon is confirmed and receives no tracks, prizes, deadlines, mentors or submission rules.
+
+Group membership rules do not change. General AI use counts against the global budget and each participant's daily and per-minute limits, and is recorded under the reserved event ID `general`. An optional per-event cap (`WOLFIE_AI_EVENT_BUDGET_USD`) also applies to `general` as one cumulative bucket across all gaps between hackathons. General conversation history is separate from every event's history.
 
 ## Setup
 

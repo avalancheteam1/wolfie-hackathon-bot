@@ -8,6 +8,8 @@ import time
 from pathlib import Path
 
 CAP_MICRO = 50_000_000
+# Usage and history bucket while no hackathon is confirmed. Event IDs are UUIDs.
+GENERAL_EVENT = 'general'
 
 
 class BudgetExceeded(Exception):
@@ -281,6 +283,8 @@ class Store:
                 user_cap: int = 3_000_000):
         if type(amount) is not int or amount <= 0:
             raise ValueError('Reservation must be positive integer micro-USD')
+        hint = ('Use /resources or /starter.' if event == GENERAL_EVENT
+                else 'Use /resources, /tracks, /submit, /faucet or /mentor.')
         self.db.execute('BEGIN IMMEDIATE')
         try:
             if self.db.execute('SELECT 1 FROM usage WHERE id=?', (usage_id,)).fetchone():
@@ -293,13 +297,15 @@ class Store:
             recent = self.db.execute('SELECT COUNT(*) FROM usage WHERE user=? AND created>?',
                                      (user, now - 60)).fetchone()[0]
             if budget['stopped'] or budget['committed_micro'] + amount > self.cap_micro:
-                raise BudgetExceeded('The AI budget is currently unavailable. Use /resources, /tracks, /submit, /faucet or /mentor.')
+                raise BudgetExceeded('The AI budget is currently unavailable. ' + hint)
             if self.event_cap_micro is not None:
                 ev_committed = self.event_budget(event)['committed_micro']
                 if ev_committed + amount > self.event_cap_micro:
-                    raise BudgetExceeded('This event’s AI budget is reached. Use /resources, /tracks, /submit, /faucet or /mentor.')
+                    bucket = ('The AI budget for help outside hackathons' if event == GENERAL_EVENT
+                              else 'This event’s AI budget')
+                    raise BudgetExceeded(bucket + ' is reached. ' + hint)
             if daily + amount > user_cap:
-                raise BudgetExceeded('You have reached your daily AI allowance. Use /resources, /tracks, /submit, /faucet or /mentor.')
+                raise BudgetExceeded('You have reached your daily AI allowance. ' + hint)
             if recent >= 5:
                 raise BudgetExceeded('Please wait a minute before another AI question.')
             self.db.execute('INSERT INTO usage VALUES(?,?,?,?,NULL,?)',
