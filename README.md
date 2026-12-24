@@ -12,6 +12,7 @@ An Avalanche/Team1 hackathon companion for Telegram, with dynamic event selectio
 - Remembers each participant's choice across their group and linked DMs. Tracks, submission guidance, conversation history and faucet eligibility follow that event.
 - Responds to explicit commands, buttons, exact bot mentions and replies to its own messages in approved group topics. Other group messages are ignored. The text of a replied-to Wolfie message (up to 1,500 characters) goes to the model as untrusted context and is not stored.
 - Provides coding help through an env-configurable OpenAI-compatible LLM provider (defaults to DeepSeek V4 Flash on Experiential Labs), with a persistent budget (default $50 global, optional per-event cap) and per-user limits.
+- Tells a team what is missing before they submit, with `/ready`.
 - Offers one 0.1 Fuji AVAX drop per user and destination address per hackathon, from a **5 AVAX pool for each hackathon**, shared by its participants.
 
 Before a message or command reaches the model, documentation lookup or history, Wolfie screens it for private keys, seed phrases and API tokens. A match is not sent or saved, and the reply shows how to use Foundry's encrypted keystore instead. A 64-hex value is accepted only when clearly labelled as a transaction hash, block hash or bytes32 value. The screen is best-effort: a seed phrase with no label is not detected, so never paste secrets.
@@ -20,9 +21,17 @@ The public calendar is cached for 60 seconds. Each request checks timezone-aware
 
 AI answers carry 👍, 👎 and **It failed** buttons. Each participant has one current vote per answer; only the answer ID, event, user ID, vote and time are stored, never message text, and `/forget` deletes them. **It failed** also asks, once, for the exact error (in the topic it points to private help). Operators see totals for their selected event in `/status`. Long answers are split into several messages and code is shown as code.
 
+## Project check
+
+In private help, `/ready https://github.com/owner/repo [0xContract]` saves the project for that participant and hackathon and checks it. `/ready` rechecks it, `/ready 0x…` changes only the contract, and in the group topic `/ready` only points to private help. It checks that the repo is public, that a README has run instructions, that there is a demo link (video, deployed app, a labelled demo link or the repo's website field) and that the contract has code on Fuji (chain 43113). Each line is ok, not found, or could not be checked. The run and demo checks are simple heuristics. Time left is shown only for a published submission deadline with a timezone; otherwise Wolfie says when the hackathon itself ends. Wolfie submits nothing.
+
+It reads only `api.github.com`, `raw.githubusercontent.com`, `github.com` and `api.avax-test.network`, without any Telegram identity. Results are cached for two minutes (**Check again** refreshes after 20 seconds). A README that looks like it holds a secret is flagged and never sent to the AI. **Draft README steps** is an ordinary AI answer, within the same budget and limits, using a README excerpt and the top-level file names.
+
+GitHub allows 60 unauthenticated API requests an hour, shared by everyone using the bot. When limited, Wolfie falls back to the public web and raw file pages; the website field and file list are then unavailable. To raise the limit, optionally set `WOLFIE_GITHUB_TOKEN` to a fine-grained token with read-only access to public repositories and no permissions. It is sent only to `api.github.com`.
+
 ## General mode
 
-When no hackathon is running, or the calendar cannot be verified, AI help, `/help`, `/start`, `/resources` and `/starter` keep working, and bare `/faucet` shows the public faucet guide. `/tracks`, `/submit`, `/mentor`, `/events` and `/faucet 0xAddress` explain why they are unavailable; no Wolfie drop is reserved or sent. The model is told that no hackathon is confirmed and receives no tracks, prizes, deadlines, mentors or submission rules.
+When no hackathon is running, or the calendar cannot be verified, AI help, `/help`, `/start`, `/ready` (without deadline, track or mentor), `/resources` and `/starter` keep working, and bare `/faucet` shows the public faucet guide. `/tracks`, `/submit`, `/mentor`, `/events` and `/faucet 0xAddress` explain why they are unavailable; no Wolfie drop is reserved or sent. The model is told that no hackathon is confirmed and receives no tracks, prizes, deadlines, mentors or submission rules.
 
 Group membership rules do not change. General AI use counts against the global budget and each participant's daily and per-minute limits, and is recorded under the reserved event ID `general`. An optional per-event cap (`WOLFIE_AI_EVENT_BUDGET_USD`) also applies to `general` over a rolling 30 days. General conversation history is separate from every event's history.
 
@@ -105,9 +114,10 @@ Fund the reported address with Fuji test tokens only. Keep using both `-f` files
 | `/faucet` | Fuji setup and test-token instructions |
 | `/faucet 0xAddress` | Request a bounded drop during the selected event |
 | `/starter` | Fuji workshop-to-hackathon checklist (plus optional `WOLFIE_FUJI_MCP_URL` handoff) |
+| `/ready repo [0xContract]` | Check your project before you submit (private help) |
 | `/resources topic` | Search Avalanche documentation |
 | `/privacy` | Data handling |
-| `/forget` | Delete local conversations, feedback votes, DM association and event choice |
+| `/forget` | Delete local conversations, feedback votes, saved projects, DM association and event choice |
 
 Faucet and spending records survive `/forget` to preserve limits. Questions and selected public references are sent to the configured inference provider; review that provider's current billing and data policies. This project does not guarantee a perpetual free inference tier.
 
