@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import threading
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -153,7 +154,8 @@ def refresh(seeds: list, destination: Path, limit=200, fetcher=fetch):
 class Knowledge:
     def __init__(self, pages: list, mcp=None):
         self.mcp = mcp
-        self.db = sqlite3.connect(':memory:')
+        self.lock = threading.Lock()
+        self.db = sqlite3.connect(':memory:', check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.execute('CREATE VIRTUAL TABLE docs USING fts5(title,text,url UNINDEXED,fetched_at UNINDEXED)')
         for page in pages:
@@ -167,7 +169,8 @@ class Knowledge:
                                     (page['title'], chunk, page['url'], page['fetched_at']))
 
     def close(self):
-        self.db.close()
+        with self.lock:
+            self.db.close()
 
     def search(self, query: str, limit=5):
         local = self.search_local(query, limit)
@@ -185,8 +188,9 @@ class Knowledge:
         if not terms:
             return []
         expression = ' OR '.join('"' + t + '"' for t in terms)
-        rows = self.db.execute('''SELECT title,text,url,fetched_at FROM docs WHERE docs MATCH ?
-            ORDER BY bm25(docs,3,1,0,0) LIMIT ?''', (expression, limit * 10))
+        with self.lock:
+            rows = self.db.execute('''SELECT title,text,url,fetched_at FROM docs WHERE docs MATCH ?
+                ORDER BY bm25(docs,3,1,0,0) LIMIT ?''', (expression, limit * 10)).fetchall()
         results = []
         counts: dict[str, int] = {}
         for row in rows:

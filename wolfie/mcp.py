@@ -2,6 +2,7 @@
 
 import json
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -93,6 +94,12 @@ class BuilderHubMCP:
         self.cache: OrderedDict[tuple[str, int], tuple[float, list]] = OrderedDict()
         self.blocked_until = 0.0
         self.last_status = 'unused'
+        # Guards the fields above only; lookups run outside it so they overlap.
+        self.lock = threading.Lock()
+
+    def _block(self, seconds: float):
+        with self.lock:
+            self.blocked_until = max(self.blocked_until, time.monotonic() + seconds)
 
     def call(self, name: str, arguments: dict):
         if name not in ('docs_search', 'docs_fetch'):
@@ -108,8 +115,9 @@ class BuilderHubMCP:
             if not canonical:
                 raise ValueError('MCP document is outside the approved source paths')
             arguments = {'url': urlsplit(canonical).path}
-        self.sequence += 1
-        request_id = self.sequence
+        with self.lock:
+            self.sequence += 1
+            request_id = self.sequence
         payload = {'jsonrpc': '2.0', 'id': request_id, 'method': 'tools/call',
                    'params': {'name': name, 'arguments': arguments}}
         request = urllib.request.Request(self.endpoint, data=json.dumps(payload).encode(), headers={
@@ -125,7 +133,7 @@ class BuilderHubMCP:
                     delay = max(1, min(300, float(exc.headers.get('Retry-After', '30'))))
                 except ValueError:
                     delay = 30
-                self.blocked_until = max(self.blocked_until, time.monotonic() + delay)
+                self._block(delay)
             exc.close()
             raise ServiceError(f'Builder Hub MCP HTTP {code}') from None
         if not isinstance(data, dict) or data.get('error'):
@@ -177,11 +185,12 @@ class BuilderHubMCP:
         limit = max(1, min(3, limit))
         key = (query, limit)
         now = time.monotonic()
-        cached = self.cache.get(key)
-        if cached and cached[0] > now:
-            self.cache.move_to_end(key)
-            self.last_status = 'cache'
-            return cached[1]
+        with self.lock:
+            cached = self.cache.get(key)
+            if cached and cached[0] > now:
+                self.cache.move_to_end(key)
+                self.last_status = 'cache'
+                return cached[1]
         if self.blocked_until > now:
             self.last_status = 'cooldown'
             return []
@@ -209,15 +218,16 @@ class BuilderHubMCP:
                     if chunks:
                         rows[0]['text'] = max(chunks, key=lambda value: sum(t in value.casefold() for t in terms))
                 except (OSError, ValueError, ServiceError):
-                    self.blocked_until = max(self.blocked_until, time.monotonic() + 30)
+                    self._block(30)
                     partial = True
-            self.cache[key] = (time.monotonic() + 120, rows)
-            self.cache.move_to_end(key)
-            while len(self.cache) > 128:
-                self.cache.popitem(last=False)
+            with self.lock:
+                self.cache[key] = (time.monotonic() + 120, rows)
+                self.cache.move_to_end(key)
+                while len(self.cache) > 128:
+                    self.cache.popitem(last=False)
             self.last_status = 'partial_live' if partial else 'live'
             return rows
         except (OSError, ValueError, ServiceError):
-            self.blocked_until = max(self.blocked_until, time.monotonic() + 30)
+            self._block(30)
             self.last_status = 'fallback'
             return []

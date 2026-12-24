@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+import threading
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
@@ -113,6 +114,7 @@ class Bot:
         self.wallet = wallet
         self.calendar = calendar if calendar is not None else BuilderHubCalendar()
         self.fuji_mcp_url = validate_https_url(fuji_mcp_url)
+        self.card_locks: dict[tuple, threading.Lock] = {}
 
     def privacy_text(self):
         provider = getattr(self.model, 'provider_name', DEFAULT_PROVIDER_NAME)
@@ -200,31 +202,33 @@ class Bot:
             raise ValueError('Shared card exceeds the single-message limit; shorten the event content')
         chat, topic = binding['chat'], binding['topic']
         command = command + ':' + binding['event']
-        digest = card_digest(content, binding)
-        claim = self.store.claim_card(chat, topic, command, digest)
-        action, message_id = claim['action'], claim['message_id']
-        if action in ('send', 'edit'):
-            payload = {'chat_id': chat, 'text': content,
-                       'link_preview_options': {'is_disabled': True},
-                       'reply_markup': {'inline_keyboard': self.buttons(binding)}}
-            if action == 'send':
-                payload['message_thread_id'] = topic
-                payload['reply_parameters'] = {'message_id': message['message_id'], 'allow_sending_without_reply': True}
-            else:
-                payload['message_id'] = message_id
-            try:
-                result = self.telegram.call('sendMessage' if action == 'send' else 'editMessageText', payload)
-                if (not isinstance(result, dict) or type(result.get('message_id')) is not int
-                        or result.get('chat', {}).get('id') != chat
-                        or result.get('message_thread_id') != topic
-                        or (action == 'edit' and result['message_id'] != message_id)):
-                    raise ServiceError('Card publication returned an unexpected message receipt')
-                message_id = result['message_id']
-                self.store.finish_card(chat, topic, command, message_id, digest)
-            except ServiceError:
-                if action == 'edit':
-                    self.store.release_card_edit(chat, topic, command)
-                raise
+        # A second click waits for the first publication and then links to it.
+        with self.card_locks.setdefault((chat, topic, command), threading.Lock()):
+            digest = card_digest(content, binding)
+            claim = self.store.claim_card(chat, topic, command, digest)
+            action, message_id = claim['action'], claim['message_id']
+            if action in ('send', 'edit'):
+                payload = {'chat_id': chat, 'text': content,
+                           'link_preview_options': {'is_disabled': True},
+                           'reply_markup': {'inline_keyboard': self.buttons(binding)}}
+                if action == 'send':
+                    payload['message_thread_id'] = topic
+                    payload['reply_parameters'] = {'message_id': message['message_id'], 'allow_sending_without_reply': True}
+                else:
+                    payload['message_id'] = message_id
+                try:
+                    result = self.telegram.call('sendMessage' if action == 'send' else 'editMessageText', payload)
+                    if (not isinstance(result, dict) or type(result.get('message_id')) is not int
+                            or result.get('chat', {}).get('id') != chat
+                            or result.get('message_thread_id') != topic
+                            or (action == 'edit' and result['message_id'] != message_id)):
+                        raise ServiceError('Card publication returned an unexpected message receipt')
+                    message_id = result['message_id']
+                    self.store.finish_card(chat, topic, command, message_id, digest)
+                except ServiceError:
+                    if action == 'edit':
+                        self.store.release_card_edit(chat, topic, command)
+                    raise
         if callback and message_id and binding['event'] != GENERAL_EVENT:
             # Keep shortcuts resolving the clicking participant's current event.
             try:
