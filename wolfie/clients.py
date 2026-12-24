@@ -10,6 +10,8 @@ from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from http.client import HTTPException
 from urllib.parse import urlsplit
 
+from .formatting import open_fence, split
+
 # Experiential catalog list prices, USD per million tokens. V4 Flash's free
 # promotion still stamps usage.cost, so reserve its paid list price as the
 # fallback and settle the reported actual cost (normally zero) after each call.
@@ -21,9 +23,11 @@ PRICES = {MODEL: (0.042, 0.085)}
 
 
 class ServiceError(Exception):
-    def __init__(self, message, *, code=None, retry_after=None):
+    def __init__(self, message, *, code=None, retry_after=None, status=None):
         super().__init__(message)
         self.code = code
+        # HTTP status, when the service answered with an error.
+        self.status = status
         # Seconds a 429 asked us to wait, when the service said.
         self.retry_after = retry_after
 
@@ -63,7 +67,8 @@ def post_json(url: str, payload: dict, headers=None, timeout=45):
             pass
         finally:
             exc.close()
-        raise ServiceError(f'Service HTTP {code}', code=reason, retry_after=retry_after) from None
+        raise ServiceError(f'Service HTTP {code}', code=reason, retry_after=retry_after,
+                           status=code) from None
     except (OSError, ValueError, HTTPException):
         raise ServiceError('Service request failed or returned invalid JSON') from None
 
@@ -239,6 +244,9 @@ class ModelClient:
             if not text:
                 text = 'I could not finish that answer. Please try a smaller, more specific question.'
             if incomplete:
+                ticks = open_fence(text)
+                if ticks:  # Keep the notice below out of a cut-off code block.
+                    text += '\n' + ticks
                 text += '\n\nThis answer reached its length limit. Ask me to focus on one part.'
             return {'text': text, 'cost_micro': cost_micro, 'cost_estimated': estimated,
                     'input_tokens': inp, 'output_tokens': out, 'response_id': result.get('id'),
@@ -274,18 +282,26 @@ class Telegram:
     def member(self, chat: int, user: int):
         return self.call('getChatMember', {'chat_id': chat, 'user_id': user})
 
-    def send(self, chat: int, text: str, topic=None, reply_to=None, buttons=None):
-        # 1,800 Unicode characters stay below Telegram's UTF-16 limit even with emoji.
-        chunks = [text[i:i + 1800] for i in range(0, len(text), 1800)] or ['…']
+    def send(self, chat: int, text: str, topic=None, reply_to=None, buttons=None, spans=()):
+        chunks = split(text, spans)
         results = []
-        for index, chunk in enumerate(chunks[:12]):
+        for index, (chunk, entities) in enumerate(chunks):
             payload = {'chat_id': chat, 'text': chunk,
                        'link_preview_options': {'is_disabled': True}}
+            if entities:
+                payload['entities'] = entities
             if topic is not None:
                 payload['message_thread_id'] = topic
             if reply_to is not None:
                 payload['reply_parameters'] = {'message_id': reply_to, 'allow_sending_without_reply': True}
-            if buttons and index == len(chunks[:12]) - 1:
+            if buttons and index == len(chunks) - 1:
                 payload['reply_markup'] = {'inline_keyboard': buttons}
-            results.append(self.call('sendMessage', payload))
+            try:
+                results.append(self.call('sendMessage', payload))
+            except ServiceError as exc:
+                # A 400 means nothing was sent, so the same text can go without formatting.
+                if exc.status != 400 or not entities:
+                    raise
+                del payload['entities']
+                results.append(self.call('sendMessage', payload))
         return results

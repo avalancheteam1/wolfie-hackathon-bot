@@ -10,13 +10,15 @@ An Avalanche/Team1 hackathon companion for Telegram, with dynamic event selectio
 - Keeps helping between hackathons, or when the calendar cannot be verified, without any event details.
 - Automatically uses the sole active hackathon; asks each participant to choose when several are running. `/events` changes the choice.
 - Remembers each participant's choice across their group and linked DMs. Tracks, submission guidance, conversation history and faucet eligibility follow that event.
-- Responds to explicit commands, buttons and exact bot mentions in approved group topics. Ordinary untagged group messages are ignored.
+- Responds to explicit commands, buttons, exact bot mentions and replies to its own messages in approved group topics. Other group messages are ignored. The text of a replied-to Wolfie message (up to 1,500 characters) goes to the model as untrusted context and is not stored.
 - Provides coding help through an env-configurable OpenAI-compatible LLM provider (defaults to DeepSeek V4 Flash on Experiential Labs), with a persistent budget (default $50 global, optional per-event cap) and per-user limits.
 - Offers one 0.1 Fuji AVAX drop per user and destination address per hackathon, from a **5 AVAX pool for each hackathon**, shared by its participants.
 
 Before a message or command reaches the model, documentation lookup or history, Wolfie screens it for private keys, seed phrases and API tokens. A match is not sent or saved, and the reply shows how to use Foundry's encrypted keystore instead. A 64-hex value is accepted only when clearly labelled as a transaction hash, block hash or bytes32 value. The screen is best-effort: a seed phrase with no label is not detected, so never paste secrets.
 
 The public calendar is cached for 60 seconds. Each request checks timezone-aware start/end dates. Expired choices are cleared. A calendar failure keeps saved choices and, unless a valid, unexpired operator-pinned fallback manifest is configured via `WOLFIE_EVENTS_FALLBACK_FILE`, switches to general mode. Selection is self-declared participation, not proof of event registration.
+
+AI answers carry 👍, 👎 and **It failed** buttons. Each participant has one current vote per answer; only the answer ID, event, user ID, vote and time are stored, never message text, and `/forget` deletes them. **It failed** also asks, once, for the exact error (in the topic it points to private help). Operators see totals for their selected event in `/status`. Long answers are split into several messages and code is shown as code.
 
 ## General mode
 
@@ -105,7 +107,7 @@ Fund the reported address with Fuji test tokens only. Keep using both `-f` files
 | `/starter` | Fuji workshop-to-hackathon checklist (plus optional `WOLFIE_FUJI_MCP_URL` handoff) |
 | `/resources topic` | Search Avalanche documentation |
 | `/privacy` | Data handling |
-| `/forget` | Delete local conversations, DM association and event choice |
+| `/forget` | Delete local conversations, feedback votes, DM association and event choice |
 
 Faucet and spending records survive `/forget` to preserve limits. Questions and selected public references are sent to the configured inference provider; review that provider's current billing and data policies. This project does not guarantee a perpetual free inference tier.
 

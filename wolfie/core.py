@@ -123,6 +123,8 @@ class Store:
                 event TEXT NOT NULL, user INTEGER NOT NULL, address TEXT NOT NULL,
                 amount_wei INTEGER NOT NULL, tx_hash TEXT, status TEXT NOT NULL,
                 created REAL NOT NULL, updated REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS feedback(answer TEXT NOT NULL, event TEXT NOT NULL,
+                user INTEGER NOT NULL, vote TEXT NOT NULL, created REAL NOT NULL, PRIMARY KEY(answer,user));
             CREATE UNIQUE INDEX IF NOT EXISTS faucet_event_user
                 ON faucet_drops(event,user);
             CREATE UNIQUE INDEX IF NOT EXISTS faucet_event_address
@@ -399,7 +401,35 @@ class Store:
         return [dict(row) for row in rows]
 
     @_locked
+    def answer(self, usage_id: str):
+        """The event and asker of a completed AI answer, or None."""
+        row = self.db.execute('SELECT event,user FROM usage WHERE id=? AND actual IS NOT NULL',
+                              (usage_id,)).fetchone()
+        return dict(row) if row else None
+
+    @_locked
+    def vote(self, answer: str, event: str, user: int, vote: str):
+        """One current vote per user and answer."""
+        self.db.execute('INSERT OR REPLACE INTO feedback VALUES(?,?,?,?,?)',
+                        (answer, event, user, vote, time.time()))
+
+    @_locked
+    def claim_failure_reply(self, answer: str, user: int):
+        """True once per user and answer, so pressing again or changing back posts nothing."""
+        cursor = self.db.execute("INSERT OR IGNORE INTO flags VALUES(?,'1')", (f'failed:{user}:{answer}',))
+        return cursor.rowcount == 1
+
+    @_locked
+    def feedback_totals(self, event: str):
+        totals = {'up': 0, 'down': 0, 'failed': 0}
+        totals.update(self.db.execute('SELECT vote,COUNT(*) FROM feedback WHERE event=? GROUP BY vote',
+                                      (event,)).fetchall())
+        return totals
+
+    @_locked
     def forget(self, user: int):
         self.db.execute('DELETE FROM history WHERE user=?', (user,))
         self.db.execute('DELETE FROM dm WHERE user=?', (user,))
         self.db.execute('DELETE FROM event_choices WHERE user=?', (user,))
+        self.db.execute('DELETE FROM feedback WHERE user=?', (user,))
+        self.db.execute('DELETE FROM flags WHERE key LIKE ?', (f'failed:{user}:%',))
