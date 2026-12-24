@@ -59,6 +59,27 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(seen, {1: list(range(0, 40, 2)), 2: list(range(1, 40, 2))})
         self.assertEqual(overlapped, [])
 
+    def test_waiting_faucet_drops_hold_only_one_worker(self):
+        release, other, drops = threading.Event(), threading.Event(), []
+
+        def handle(u):
+            if u['message']['text'].startswith('/faucet'):
+                drops.append(u['update_id'])
+                release.wait(5)
+            else:
+                other.set()
+        dispatcher = self.dispatcher(handle, workers=2)
+        for n in range(1, 6):
+            drop = update(n, n)
+            drop['message']['text'] = '/faucet 0xabc'
+            dispatcher.submit(drop)
+        dispatcher.submit(update(9, 9))
+        self.assertTrue(other.wait(5))
+        self.assertEqual(drops, [1])
+        release.set()
+        self.assertEqual(dispatcher.close(5), 0)
+        self.assertEqual(drops, [1, 2, 3, 4, 5])
+
     def test_a_slow_user_holds_only_one_worker(self):
         release, other = threading.Event(), threading.Event()
 

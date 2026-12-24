@@ -9,6 +9,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from html.parser import HTMLParser
+from http.client import HTTPException
 from pathlib import Path
 from uuid import UUID
 
@@ -249,7 +250,7 @@ class BuilderHubCalendar:
                 self.failed = False
                 self.source_mode = 'live'
                 self.last_error = None
-            except (OSError, ValueError, ServiceError, CalendarUnavailable) as exc:
+            except (OSError, ValueError, HTTPException, ServiceError, CalendarUnavailable) as exc:
                 self.last_error = type(exc).__name__
                 if self.fallback_path is not None:
                     try:

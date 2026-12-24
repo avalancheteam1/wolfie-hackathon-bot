@@ -8,6 +8,7 @@ import urllib.error
 import urllib.request
 from collections import OrderedDict
 from datetime import UTC, datetime
+from http.client import HTTPException
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 from .clients import NoRedirect, ServiceError
@@ -217,7 +218,7 @@ class BuilderHubMCP:
                     chunks = [full[i:i + 1800] for i in range(0, min(len(full), 200000), 1500)]
                     if chunks:
                         rows[0]['text'] = max(chunks, key=lambda value: sum(t in value.casefold() for t in terms))
-                except (OSError, ValueError, ServiceError):
+                except (OSError, ValueError, HTTPException, ServiceError):
                     self._block(30)
                     partial = True
             with self.lock:
@@ -227,7 +228,7 @@ class BuilderHubMCP:
                     self.cache.popitem(last=False)
             self.last_status = 'partial_live' if partial else 'live'
             return rows
-        except (OSError, ValueError, ServiceError):
+        except (OSError, ValueError, HTTPException, ServiceError):
             self._block(30)
             self.last_status = 'fallback'
             return []

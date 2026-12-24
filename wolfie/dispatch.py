@@ -1,6 +1,7 @@
 """Polling and workers: users run in parallel, one user's updates in arrival order."""
 
 import json
+import re
 import threading
 import time
 from collections import deque
@@ -46,12 +47,20 @@ def sender(update: dict):
         return None  # No sender: the handler ignores these anyway.
 
 
+def is_drop(update: dict):
+    """A faucet request with an address. The wallet sends one at a time, so only one may run."""
+    message = update.get('message')
+    text = message.get('text') if isinstance(message, dict) else None
+    return isinstance(text, str) and re.match(r'\s*/faucet(@\w+)?\s+\S', text) is not None
+
+
 class Dispatcher:
     def __init__(self, handle, workers: int = WORKERS, limit: int = MAX_PENDING):
         self.handle, self.limit = handle, limit
         self.queues: dict = {}  # sender -> waiting updates; present while that sender has work
         self.ready: deque = deque()  # senders with work and no worker on them
         self.pending = 0  # accepted and not finished
+        self.dropping = False  # a faucet request is running
         self.closed = False
         self.changed = threading.Condition()
         for _ in range(workers):
@@ -82,14 +91,21 @@ class Dispatcher:
             self.changed.notify_all()
             return self.pending
 
+    def _runnable(self):
+        """Senders who can run now. Drops waiting for the wallet must not hold workers."""
+        return [key for key in self.ready if not (self.dropping and is_drop(self.queues[key][0]))]
+
     def _work(self):
         while True:
             with self.changed:
-                self.changed.wait_for(lambda: self.ready or self.closed)
+                self.changed.wait_for(lambda: self.closed or self._runnable())
                 if self.closed:
                     return
-                key = self.ready.popleft()
+                key = self._runnable()[0]
+                self.ready.remove(key)
                 update = self.queues[key].popleft()
+                drop = is_drop(update)
+                self.dropping = self.dropping or drop
             try:
                 self.handle(update)
             except Exception as exc:  # noqa: BLE001 - a worker must survive anything
@@ -100,6 +116,8 @@ class Dispatcher:
             finally:
                 with self.changed:
                     self.pending -= 1
+                    if drop:
+                        self.dropping = False
                     if self.queues[key]:
                         self.ready.append(key)  # Back of the line, behind other users.
                     else:

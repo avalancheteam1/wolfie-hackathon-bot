@@ -7,6 +7,7 @@ import time
 import urllib.error
 import urllib.request
 from decimal import ROUND_CEILING, Decimal, InvalidOperation
+from http.client import HTTPException
 from urllib.parse import urlsplit
 
 # Experiential catalog list prices, USD per million tokens. V4 Flash's free
@@ -58,12 +59,12 @@ def post_json(url: str, payload: dict, headers=None, timeout=45):
                 wait = parameters.get('retry_after') if isinstance(parameters, dict) else None
                 if code == 429 and type(wait) is int and wait >= 0:
                     retry_after = wait
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, AttributeError, HTTPException):
             pass
         finally:
             exc.close()
         raise ServiceError(f'Service HTTP {code}', code=reason, retry_after=retry_after) from None
-    except (OSError, ValueError):
+    except (OSError, ValueError, HTTPException):
         raise ServiceError('Service request failed or returned invalid JSON') from None
 
 

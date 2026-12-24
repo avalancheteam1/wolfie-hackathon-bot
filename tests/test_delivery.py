@@ -4,12 +4,13 @@ import json
 import threading
 import time
 import unittest
+from http.client import IncompleteRead
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 import test_bot
 
-from wolfie.clients import MODEL, ModelClient, ServiceError, Telegram
+from wolfie.clients import MODEL, ModelClient, ServiceError, Telegram, post_json
 
 
 class TypingTests(unittest.TestCase):
@@ -133,6 +134,14 @@ class RateLimitTests(unittest.TestCase):
                 self.tg.call('sendMessage', {})
             self.assertEqual((len(self.calls), raised.exception.retry_after), (1, wait))
         self.sleep.assert_not_called()
+
+    def test_a_truncated_response_is_a_service_error(self):
+        class Truncated:
+            def open(self, *_args, **_kwargs):
+                raise IncompleteRead(b'{')
+        with patch('urllib.request.build_opener', return_value=Truncated()), \
+                self.assertRaises(ServiceError):
+            post_json('http://127.0.0.1/x', {})
 
     def test_timeout_is_not_retried(self):
         self.replies, self.delay = [(200, {'ok': True})], 0.2
