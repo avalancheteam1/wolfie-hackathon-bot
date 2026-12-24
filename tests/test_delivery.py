@@ -123,6 +123,7 @@ class RateLimitTests(unittest.TestCase):
             self.tg.call('sendMessage', {})
         self.assertEqual(len(self.calls), 3)
         self.assertNotIn('test-only-token', str(raised.exception))
+        self.assertEqual(raised.exception.status, 429)
 
     def test_long_or_unusable_waits_and_other_failures_are_not_retried(self):
         for reply, wait in [(self.limited(31), 31), (self.limited('5'), None),
