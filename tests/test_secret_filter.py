@@ -1,5 +1,7 @@
+import hashlib
 import time
 import unittest
+from pathlib import Path
 
 from wolfie.secret_filter import contains_secret
 
@@ -12,11 +14,28 @@ WORDS = ['apple', 'banana', 'cherry', 'garden', 'window', 'pencil', 'rocket', 's
          'button', 'castle', 'dragon', 'feather', 'guitar', 'hammer', 'island', 'jungle']
 
 
+ROOT = Path(__file__).resolve().parents[1]
+# Published BIP-39 zero-entropy example.
+VECTOR = 'abandon ' * 11 + 'about'
+
+
 def phrase(count, sep=' '):
     return sep.join(WORDS[:count])
 
 
 SECRETS = {
+    'plain words': VECTOR,
+    'one per line': VECTOR.replace(' ', '\n'),
+    'wallet': f'my wallet is {VECTOR}',
+    'metamask': f'metamask: {VECTOR}',
+    'backup': f'backup words: {VECTOR}',
+    'trailing label': f'{VECTOR} is my seed phrase',
+    'typo': VECTOR.replace('abandon', 'abandno', 1),
+    'middle typo': 'abandon ' * 5 + 'abandno ' + 'abandon ' * 5 + 'about',
+    'last typo': VECTOR[:-1] + 'x',
+    'split key': KEY[:34] + ' ' + KEY[34:],
+    'wrapped key': BARE[:17] + '\n' + BARE[17:],
+    **{f'unlabelled {n}': 'abandon ' * (n - 1) + 'about' for n in (12, 15, 18, 21, 24)},
     'env assignment': f'PRIVATE_KEY={KEY}',
     'env without 0x': f'DEPLOYER_PRIVATE_KEY={BARE}',
     'flag space': f'forge create src/C.sol:C --private-key {KEY}',
@@ -69,6 +88,12 @@ SECRETS = {
 }
 
 HARMLESS = {
+    'avalanche fuji': f'Transaction hash on Avalanche Fuji: {KEY}',
+    'fuji tx': f'my Fuji tx {KEY}',
+    'builder question': 'Can you help me find the right way to build a simple payment app on Fuji?',
+    'contract': 'function send(address user, uint amount) public { require(amount > 0); }',
+    'log': 'ERROR: failed to load config from file at line 12: unexpected end of input',
+    'italian': 'Come posso vedere se la mia transazione su Avalanche Fuji è andata a buon fine?',
     'tx hash': f'tx hash: {KEY}',
     'tx': f'why did tx {KEY} revert?',
     'transaction': f'this transaction failed: {KEY}',
@@ -128,10 +153,21 @@ class SecretFilterTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertFalse(contains_secret(text))
 
+    def test_public_files(self):
+        words = (ROOT / 'wolfie/bip39-english.txt').read_bytes()
+        self.assertEqual(hashlib.sha256(words).hexdigest(),
+                         '2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda')
+        self.assertFalse(contains_secret(words.decode()))
+        self.assertTrue(contains_secret(words.decode() + VECTOR))
+        for name in ('README.md', 'package-lock.json', 'CONTRIBUTING.md'):
+            with self.subTest(name):
+                self.assertFalse(contains_secret((ROOT / name).read_text()))
+
     def test_adversarial_20kb_input_is_fast(self):
         def fill(unit):
             return (unit * (20000 // len(unit) + 1))[:20000]
         cases = [fill(unit) for unit in (
+            'abandon ' * 10 + 'unknownword otherword ', 'a' * 31 + ' ', 'a' * 63 + ' ',
             'a', '1', ' ', 'sk-', 'seed ', 'mnemonic ', 'password', 'password=', 'private_key: $A ',
             '--private-key ', '-----BEGIN ', 'tx is ', 'bytes32 ', 'hash' * 9 + ' ', f'tx {KEY} ',
             f'{KEY},', 'seed abc abc abc abc abc abc abc abc abc abc abc and ')]

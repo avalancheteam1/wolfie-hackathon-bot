@@ -1,13 +1,16 @@
-"""Best-effort detection of pasted credentials. When a case is ambiguous, block it.
+"""Best-effort screening only. Never rely on it or paste secrets.
 
-Every pattern is linear or runs on a short fixed window, because messages can be 20 KB.
+Look for common credentials, 64-hex keys (even with one whitespace break),
+and English BIP-39 runs of 12 or more words, allowing one misspelling.
+Labelled phrases also get a broader check. Other languages and unusual
+formatting can slip through, and ordinary word lists can trigger warnings.
+A key labelled as a hash looks just like a real hash and can pass.
 
-Seed phrases are matched by a label followed by 12 or more BIP-39-shaped words, without
-shipping the 2048-word list. The tradeoff: a phrase pasted with no label is not caught,
-and a long run of short words right after "seed" can be blocked by mistake.
+Patterns are linear or use short fixed windows for messages up to 20 KB.
 """
 
 import re
+from pathlib import Path
 
 # Credentials recognisable by their own shape.
 TOKEN = re.compile(
@@ -40,6 +43,9 @@ SAFE_VALUE = re.compile(
 
 # Exactly 64 hex digits: a private key and a transaction hash look the same.
 HEX64 = re.compile(r'(?<![0-9A-Fa-f])(?:0[xX])?[0-9A-Fa-f]{64}(?![0-9A-Fa-f])')
+# Look ahead so a short fragment before a wrapped key cannot consume its first half.
+SPLIT_HEX = re.compile(
+    r'(?<![0-9a-f])(?=(?:0x)?([0-9a-f]{1,63})\s+([0-9a-f]{1,63})(?![0-9a-f]))', re.IGNORECASE)
 
 # A 64-hex value is allowed only when a hash-like label leads right up to it.
 HASH_LABEL = (
@@ -53,7 +59,7 @@ HASH_LABEL = (
 # Only punctuation and these words may sit between the label and the value.
 FILLER = (
     r'(?:[\s"\'`:=({\[<#>*|,?!-]'
-    r'|\b(?:is|was|of|the|a|this|that|my|our|here|value|number|for|on|fuji|deploy|deployment'
+    r'|\b(?:is|was|of|the|a|this|that|my|our|here|value|number|for|on|avalanche|fuji|deploy|deployment'
     r'|failed|reverted|do|does|di|del|della|dello|è|la|il|fallita)\b)*')
 HASH_CONTEXT = re.compile(HASH_LABEL + FILLER + r'\Z', re.IGNORECASE)
 # Any of these next to the hash label cancels it: "bytes32 privateKey = 0x…".
@@ -72,9 +78,15 @@ SEED_WORD = re.compile(r'[a-z]{3,8}')
 # Common English words that are not in BIP-39, so they show the run is ordinary prose.
 PROSE_WORDS = frozenset(('and', 'are', 'but', 'for', 'from', 'how', 'not', 'should', 'the'))
 
+BIP39_LIST = Path(__file__).with_name('bip39-english.txt').read_text(encoding='ascii').strip()
+BIP39_WORDS = frozenset(BIP39_LIST.split())
+
 
 def _bare_hex(text: str):
     """True if some 64-hex value is not clearly a transaction, block or bytes32 value."""
+    for match in SPLIT_HEX.finditer(text):
+        if len(match[1]) + len(match[2]) == 64:
+            return True
     allowed_until = None
     for found in HEX64.finditer(text):
         start = found.start()
@@ -91,7 +103,37 @@ def _bare_hex(text: str):
     return False
 
 
+def _unlabelled_phrase(text: str) -> bool:
+    # Every supported length contains a 12-word window. On a typo, keep
+    # only the exact run immediately before it, dropping any earlier typo.
+    exact = 0
+    last_miss = start = -1
+    previous = ''
+    for i, token in enumerate(WORD_SPLIT.split(text)):
+        word = token.rstrip('.!?').casefold()
+        if word in BIP39_WORDS:
+            exact += 1
+        elif re.fullmatch(r'[a-z]{2,9}', word):
+            start, last_miss = last_miss, i
+            exact = 0
+        else:
+            exact = 0
+            start = last_miss = i
+        # Both words are also in the dictionary. Don't count an introductory
+        # label toward a short list, but preserve exact dictionary matches.
+        if previous == 'seed' and word == 'phrase':
+            start = last_miss = i
+        previous = word
+        if exact >= 12 or i - start >= 12:
+            return True
+    return False
+
+
 def _seed_phrase(text: str):
+    # /ready can encounter the public dictionary itself, which contains "seed".
+    text = text.replace(BIP39_LIST, ' ')
+    if _unlabelled_phrase(text):
+        return True
     for label in SEED_LABEL.finditer(text):
         run = 0
         for token in WORD_SPLIT.split(text[label.end():label.end() + 500]):
