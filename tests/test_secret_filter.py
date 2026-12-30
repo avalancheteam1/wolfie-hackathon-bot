@@ -8,6 +8,7 @@ from wolfie.secret_filter import contains_secret
 # Built at run time so that nothing here resembles a real credential.
 KEY = '0x' + 'ab12' * 16
 BARE = 'cd34' * 16
+WRAPPED = KEY[:42] + '\n' + KEY[42:]
 ADDRESS = '0x' + 'ef56' * 10
 WORDS = ['apple', 'banana', 'cherry', 'garden', 'window', 'pencil', 'rocket', 'silver',
          'meadow', 'candle', 'forest', 'bridge', 'orange', 'planet', 'ladder', 'pocket',
@@ -33,6 +34,10 @@ SECRETS = {
     'typo': VECTOR.replace('abandon', 'abandno', 1),
     'middle typo': 'abandon ' * 5 + 'abandno ' + 'abandon ' * 5 + 'about',
     'last typo': VECTOR[:-1] + 'x',
+    'unlabelled wrapped key': WRAPPED,
+    'key cancels wrapped hash label': f'my private key, hash: {WRAPPED}',
+    'wrapped solidity key': f'bytes32 privateKey = {WRAPPED};',
+    'two bare halves': BARE[:32] + '\n' + BARE[32:],
     'split key': KEY[:34] + ' ' + KEY[34:],
     'wrapped key': BARE[:17] + '\n' + BARE[17:],
     **{f'unlabelled {n}': 'abandon ' * (n - 1) + 'about' for n in (12, 15, 18, 21, 24)},
@@ -88,6 +93,13 @@ SECRETS = {
 }
 
 HARMLESS = {
+    'wrapped hash': f'tx hash: {WRAPPED}',
+    'wrapped fuji': f'Transaction hash on Avalanche Fuji: {WRAPPED}',
+    'wrapped topics': f'topics: ["{KEY}", "{WRAPPED}", "{KEY}"]',
+    'numbered steps': '1. open app 2. select network 3. enter address 4. check balance 5. send coin 6. save result',
+    'task checklist': '1) clone 2) install 3) configure 4) compile 5) deploy 6) verify '
+                      '7) debug 8) document 9) record 10) upload 11) submit 12) celebrate',
+    'numbered list': '\n'.join(f'{i}. Project {i} on Avalanche Fuji' for i in range(1, 16)),
     'avalanche fuji': f'Transaction hash on Avalanche Fuji: {KEY}',
     'fuji tx': f'my Fuji tx {KEY}',
     'builder question': 'Can you help me find the right way to build a simple payment app on Fuji?',
@@ -153,6 +165,12 @@ class SecretFilterTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertFalse(contains_secret(text))
 
+    def test_numbered_phrase_without_label(self):
+        for marker, separator in [('. ', '\n'), (') ', ' '), (' ', ' '), ('.', ' ')]:
+            with self.subTest(marker=marker):
+                text = separator.join(f'{i}{marker}{word}' for i, word in enumerate(VECTOR.split(), 1))
+                self.assertTrue(contains_secret(text))
+
     def test_public_files(self):
         words = (ROOT / 'wolfie/bip39-english.txt').read_bytes()
         self.assertEqual(hashlib.sha256(words).hexdigest(),
@@ -167,6 +185,7 @@ class SecretFilterTests(unittest.TestCase):
         def fill(unit):
             return (unit * (20000 // len(unit) + 1))[:20000]
         cases = [fill(unit) for unit in (
+            '1. abandon 2. abandon ', 'tx hash: ' + WRAPPED + ' ',
             'abandon ' * 10 + 'unknownword otherword ', 'a' * 31 + ' ', 'a' * 63 + ' ',
             'a', '1', ' ', 'sk-', 'seed ', 'mnemonic ', 'password', 'password=', 'private_key: $A ',
             '--private-key ', '-----BEGIN ', 'tx is ', 'bytes32 ', 'hash' * 9 + ' ', f'tx {KEY} ',

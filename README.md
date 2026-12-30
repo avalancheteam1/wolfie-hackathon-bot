@@ -17,8 +17,8 @@ An Avalanche/Team1 hackathon companion for Telegram, with dynamic event selectio
 
 **Never paste secrets or rely on Wolfie to catch them.** Wolfie checks messages and commands before sending them to the model, looking up documentation or saving history. If it finds a likely secret, it stops and explains how to use Foundry's encrypted keystore.
 
-- It looks for common API tokens and 64-digit hex keys, even with one space or line break in the key. It allows clearly labelled transaction hashes, block hashes and bytes32 values. A private key labelled as a hash can pass because the two look identical.
-- It checks for English BIP-39 phrases of 12, 15, 18, 21 or 24 words, even without a label or with one word per line. It looks for 12 consecutive words and allows one unfamiliar word to catch typos. It also checks labelled and numbered lists. Other languages, extra mistakes and unusual formatting can slip through. Ordinary lists of common words can trigger warnings.
+- It looks for common API tokens and 64-digit hex keys, even with one space or line break in the key. It allows clearly labelled transaction hashes, block hashes and bytes32 values, even if they wrap onto a second line. Two unlabelled 32-digit hex strings on separate lines look like one split key and trigger a warning. A private key labelled as a hash can pass because the two look identical.
+- It checks for English BIP-39 phrases of 12, 15, 18, 21 or 24 words, even without a label or with one word per line. It looks for 12 consecutive words and allows one unfamiliar word to catch typos. It also checks labelled phrases and consecutively numbered words, even without a label. Other languages, extra mistakes and unusual formatting can slip through. Ordinary lists of common words can trigger warnings.
 
 The [English word list](wolfie/bip39-english.txt) comes from [python-mnemonic](https://github.com/trezor/python-mnemonic/tree/master/src/mnemonic/wordlist) under the [MIT licence](wolfie/bip39-LICENSE) and matches the [official BIP-39 list](https://github.com/bitcoin/bips/blob/master/bip-0039/english.txt).
 

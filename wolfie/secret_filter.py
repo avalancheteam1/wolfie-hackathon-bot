@@ -2,9 +2,11 @@
 
 Look for common credentials, 64-hex keys (even with one whitespace break),
 and English BIP-39 runs of 12 or more words, allowing one misspelling.
-Labelled phrases also get a broader check. Other languages and unusual
-formatting can slip through, and ordinary word lists can trigger warnings.
-A key labelled as a hash looks just like a real hash and can pass.
+We also check numbered words and use a broader test for labelled phrases.
+Other languages and unusual formatting can slip through, and ordinary
+word lists can trigger warnings.
+Whole and wrapped hashes share the same label checks. A key labelled
+as a hash can pass. Two bare 32-hex lines look like one wrapped key.
 
 Patterns are linear or use short fixed windows for messages up to 20 KB.
 """
@@ -42,10 +44,11 @@ SAFE_VALUE = re.compile(
     r'|(?:string|Uint8Array|bytes32|Hex|undefined|null)\b')
 
 # Exactly 64 hex digits: a private key and a transaction hash look the same.
-HEX64 = re.compile(r'(?<![0-9A-Fa-f])(?:0[xX])?[0-9A-Fa-f]{64}(?![0-9A-Fa-f])')
-# Look ahead so a short fragment before a wrapped key cannot consume its first half.
-SPLIT_HEX = re.compile(
-    r'(?<![0-9a-f])(?=(?:0x)?([0-9a-f]{1,63})\s+([0-9a-f]{1,63})(?![0-9a-f]))', re.IGNORECASE)
+# Consume only the first fragment so a short unrelated hex word before a
+# wrapped key cannot hide it. Check the combined digit count in _bare_hex.
+HEX_VALUE = re.compile(
+    r'(?<![0-9a-f])(?:0x)?(?:[0-9a-f]{64}(?![0-9a-f])'
+    r'|([0-9a-f]{1,63})(?=\s+([0-9a-f]{1,63})(?![0-9a-f])))', re.IGNORECASE)
 
 # A 64-hex value is allowed only when a hash-like label leads right up to it.
 HASH_LABEL = (
@@ -74,6 +77,7 @@ SEED_LABEL = re.compile(
     r'|parole[\s_-]{0,3}(?:segrete|di[\s_-]{1,3}(?:recupero|ripristino))', re.IGNORECASE)
 WORD_SPLIT = re.compile(r'[\s,;|:="\'`()\[\]{}<>*•-]+')
 NUMBERING = re.compile(r'^\d{1,2}[.)]?')
+NUMBERED_WORD = re.compile(r'(?<!\w)([0-9]{1,2})(?:[.)]\s*|\s+)([a-z]{2,9})(?!\w)', re.IGNORECASE)
 SEED_WORD = re.compile(r'[a-z]{3,8}')
 # Common English words that are not in BIP-39, so they show the run is ordinary prose.
 PROSE_WORDS = frozenset(('and', 'are', 'but', 'for', 'from', 'how', 'not', 'should', 'the'))
@@ -84,11 +88,10 @@ BIP39_WORDS = frozenset(BIP39_LIST.split())
 
 def _bare_hex(text: str):
     """True if some 64-hex value is not clearly a transaction, block or bytes32 value."""
-    for match in SPLIT_HEX.finditer(text):
-        if len(match[1]) + len(match[2]) == 64:
-            return True
     allowed_until = None
-    for found in HEX64.finditer(text):
+    for found in HEX_VALUE.finditer(text):
+        if found[1] and len(found[1]) + len(found[2]) != 64:
+            continue
         start = found.start()
         # Later items of a list share the first item's label: "topics": ["0x…", "0x…"].
         if allowed_until is None or not LIST_SEPARATOR.fullmatch(text, allowed_until, start):
@@ -99,7 +102,7 @@ def _bare_hex(text: str):
             sentence = re.split(r'[\n.!?;]', before[:label.start()])[-1]
             if KEY_WORDS.search(sentence[-48:] + label[0]):
                 return True
-        allowed_until = found.end()
+        allowed_until = found.end(2) if found[1] else found.end()
     return False
 
 
@@ -129,10 +132,29 @@ def _unlabelled_phrase(text: str) -> bool:
     return False
 
 
+def _numbered_phrase(text: str) -> bool:
+    # Only join consecutive single-word items. Stripping every number would
+    # turn short numbered instructions into a single run of common words.
+    words: list[str] = []
+    end = 0
+    for item in NUMBERED_WORD.finditer(text):
+        number = int(item[1])
+        if number == 1:
+            words = [item[2]]
+        elif words and number == len(words) + 1 and not text[end:item.start()].strip():
+            words.append(item[2])
+        else:
+            words.clear()
+        end = item.end()
+        if len(words) == 12 and _unlabelled_phrase(' '.join(words)):
+            return True
+    return False
+
+
 def _seed_phrase(text: str):
     # /ready can encounter the public dictionary itself, which contains "seed".
     text = text.replace(BIP39_LIST, ' ')
-    if _unlabelled_phrase(text):
+    if _unlabelled_phrase(text) or _numbered_phrase(text):
         return True
     for label in SEED_LABEL.finditer(text):
         run = 0
