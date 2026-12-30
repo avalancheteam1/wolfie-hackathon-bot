@@ -244,6 +244,12 @@ class CheckTests(unittest.TestCase):
         found = self.sites.readiness().repo('team/pay')
         self.assertEqual((found.run, found.demo), (UNKNOWN, UNKNOWN))
 
+    def test_unlabelled_phrase_is_removed_from_readme(self):
+        self.raw.routes['/team/pay/HEAD/README.md'] = (200, README + 'abandon ' * 11 + 'about')
+        repo = self.checks.repo('team/pay')
+        self.assertTrue(repo.secret)
+        self.assertIsNone(repo.readme)
+
     def test_a_readme_with_a_secret_is_dropped(self):
         key = '0x' + 'ab12' * 16
         self.raw.routes['/team/pay/HEAD/README.md'] = (200, README + 'PRIVATE_KEY=' + key)

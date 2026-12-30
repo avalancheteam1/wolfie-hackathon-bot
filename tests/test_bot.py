@@ -384,7 +384,8 @@ class BotTests(unittest.TestCase):
         self.kb.search = Mock(return_value=[])
         key = '0x' + 'ab12' * 16
         words = 'apple banana cherry garden window pencil rocket silver meadow candle forest bridge'
-        secrets = [f'forge create --private-key {key}', f'my private key is {key}',
+        vector = 'abandon ' * 11 + 'about'
+        secrets = [vector, f'/resources {vector}', f'forge create --private-key {key}', f'my private key is {key}',
                    f'seed phrase: {words}', f'/resources {key}', f'/resources\n{key}',
                    f'/start {key}', f'/faucet {key}', 'long ' * 4000 + key]
         surfaces = [{'user': 2, 'chat': 2, 'topic': None}, {'user': 2}]
@@ -403,6 +404,7 @@ class BotTests(unittest.TestCase):
                     self.assertIn('--account fuji-dev', reply)
                     self.assertNotIn(key, reply)
                     self.assertNotIn(words, reply)
+                    self.assertNotIn(vector, reply)
         self.kb.search.assert_not_called()
         self.assertEqual(self.prompts, [])
         self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM history').fetchone()[0], 0)
