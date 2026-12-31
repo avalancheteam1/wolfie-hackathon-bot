@@ -97,6 +97,290 @@ class BotTests(unittest.TestCase):
         self.bot.handle(self.message('/start ' + token, user=user, chat=user, topic=None))
         self.tg.sent.clear()
 
+    def run_poll(self, *batches):
+        from wolfie.dispatch import Dispatcher, Stop, poll
+        stop = Stop()
+        steps = iter(batches)
+        offsets = []
+
+        def receive(method, payload, timeout):
+            offsets.append(payload['offset'])
+            batch = next(steps, None)
+            if batch is None:
+                stop()
+            return batch
+
+        dispatcher = Dispatcher(self.bot.handle)
+        try:
+            poll(Mock(call=receive), self.store, dispatcher, stop,
+                 username=self.bot.username, allowed_chats=self.bot.allowed_chats)
+        finally:
+            self.assertEqual(dispatcher.close(5), 0)
+        return offsets
+
+    def test_rejected_claim_retries_forget_without_restart(self):
+        self.activate()
+        self.dm()
+        self.store.remember('scope', 2, 'user', 'private')
+        forget = self.message('/forget', user=2, chat=2, topic=None)
+        attempts = []
+        self.store.db.create_function('reject_once', 0, lambda: attempts.append(3) or len(attempts) == 1)
+        self.store.db.execute("""CREATE TRIGGER reject BEFORE INSERT ON updates
+            WHEN NEW.id=3 AND reject_once() BEGIN SELECT RAISE(ABORT,'reject'); END""")
+        self.assertEqual(self.run_poll([forget]), [3, 4])
+        self.assertEqual(self.store.history('scope'), [])
+        self.assertEqual(len(self.tg.sent), 1)
+        self.assertEqual(len(attempts), 2)
+
+    def test_restart_recovers_waiting_update_below_claimed_id(self):
+        from wolfie.core import Store
+        from wolfie.dispatch import Stop, poll
+        self.store.claim(40)
+        self.counter = 40
+        waiting = self.message('/forget', user=2, chat=2, topic=None)
+        later = self.message('/forget', user=3, chat=3, topic=None)
+        stop = Stop()
+        dispatcher = Mock(room=lambda timeout: 2)
+        dispatcher.submit.side_effect = lambda u: self.bot.handle(u) if u['update_id'] == 42 else None
+        batches = iter([[waiting, later]])
+        poll(Mock(call=lambda *args: next(batches, None) or stop()),
+             self.store, dispatcher, stop)
+        self.assertEqual([m['chat'] for m in self.tg.sent], [3])
+        self.store.close()
+        self.store = Store(Path(self.tmp.name) / 'state.sqlite')
+        self.addCleanup(self.store.close)
+        self.bot.store = self.store
+        self.assertEqual(self.run_poll(), [43])
+        self.assertEqual([m['chat'] for m in self.tg.sent], [3, 2])
+
+    def test_ignored_inserts_are_not_treated_as_duplicates(self):
+        item = self.message('/forget', user=1, chat=1)
+        for table in ('inbox', 'updates'):
+            self.store.db.execute(f"""CREATE TRIGGER ignore_{table} BEFORE INSERT ON {table}
+                BEGIN SELECT RAISE(IGNORE); END""")
+        with patch('wolfie.dispatch.time.sleep'):
+            self.assertEqual(self.run_poll([item]), [0, 0])
+            self.store.db.execute('DROP TRIGGER ignore_inbox')
+            self.assertEqual(self.run_poll([item]), [0, 2])
+        self.assertEqual(self.tg.sent, [])
+        self.store.db.execute('DROP TRIGGER ignore_updates')
+        self.run_poll()
+        self.assertEqual(len(self.tg.sent), 1)
+
+    def test_inbox_write_failure_repolls_only_unsaved_suffix(self):
+        first = self.message('/forget', user=1, chat=1)
+        second = self.message('/forget', user=2, chat=2)
+        attempts = []
+        self.store.db.create_function('reject_once', 0, lambda: attempts.append(2) or len(attempts) == 1)
+        self.store.db.execute("""CREATE TRIGGER reject BEFORE INSERT ON inbox
+            WHEN NEW.id=2 AND reject_once() BEGIN SELECT RAISE(ABORT,'reject'); END""")
+        with patch('wolfie.dispatch.time.sleep') as wait:
+            self.assertEqual(self.run_poll([first, second], [second]), [0, 2, 3])
+        wait.assert_called_once_with(2)
+        self.assertCountEqual([m['chat'] for m in self.tg.sent], [1, 2])
+        self.assertEqual(self.store.waiting(-1, 10), [])
+
+    def test_failed_claim_holds_only_that_sender_until_restart(self):
+        import io
+        from contextlib import redirect_stdout
+
+        self.store.db.execute("""CREATE TRIGGER reject BEFORE DELETE ON inbox
+            WHEN OLD.id=1 BEGIN SELECT RAISE(ABORT,'private failure'); END""")
+        batch = [self.message('/forget', user=1, chat=1), self.message('/privacy', user=1, chat=1),
+                 self.message('/forget', user=2, chat=2)]
+        with patch('wolfie.dispatch.time.sleep') as wait, redirect_stdout(io.StringIO()) as logs:
+            self.run_poll(batch)
+        self.assertEqual([c.args[0] for c in wait.call_args_list], [0.25, 1])
+        self.assertIn('claim_held', logs.getvalue())
+        self.assertNotIn('private failure', logs.getvalue())
+        self.assertNotIn('/forget', logs.getvalue())
+        self.assertEqual([m['chat'] for m in self.tg.sent], [2])
+        self.assertEqual([u['update_id'] for u in self.store.waiting(-1, 10)], [1, 2])
+        self.store.db.execute('DROP TRIGGER reject')
+        self.run_poll([self.message('/forget', user=1, chat=1)])
+        self.assertEqual([m['chat'] for m in self.tg.sent], [2, 1, 1, 1])
+        self.assertIn('deleted', self.tg.sent[1]['text'])
+        self.assertEqual(self.tg.sent[2]['text'], self.bot.privacy_text())
+        self.assertEqual(self.store.waiting(-1, 10), [])
+
+    def check_parked_recovery(self, new_messages):
+        import io
+        import threading
+        from contextlib import redirect_stdout
+
+        from wolfie import dispatch
+
+        self.store.db.execute("""CREATE TRIGGER reject BEFORE INSERT ON updates
+            WHEN NEW.id=1 BEGIN SELECT RAISE(ABORT,'outage'); END""")
+        stop = dispatch.Stop()
+        dispatcher = dispatch.Dispatcher(self.bot.handle, workers=1)
+        self.addCleanup(dispatcher.close, 1)
+        first = [self.message('/forget', chat=1), self.message('/privacy', chat=1)]
+        later = [self.message('/forget', chat=1), self.message('/forget', user=2, chat=2)]
+        sent = threading.Event()
+        send = self.tg.send
+
+        def record(*args, **kwargs):
+            send(*args, **kwargs)
+            if len(self.tg.sent) == (4 if new_messages else 2):
+                sent.set()
+
+        def restored():
+            with dispatcher.changed:
+                self.assertTrue(dispatcher.changed.wait_for(lambda: 1 in dispatcher.held, 2))
+            self.store.db.execute('DROP TRIGGER reject')
+            return later if new_messages else []
+
+        def idle():
+            self.assertTrue(sent.wait(2), 'sender did not recover during the long poll')
+            stop()
+
+        self.tg.send = record
+        steps = iter([lambda: first, restored, idle])
+        with (patch.object(dispatch, 'RETRY_SECONDS', 30 if new_messages else 0.05),
+              patch('wolfie.dispatch.time.sleep'), redirect_stdout(io.StringIO()) as logs):
+            dispatch.poll(Mock(call=lambda *args: next(steps)()), self.store, dispatcher, stop)
+            self.assertEqual(dispatcher.close(2), 0)
+        self.assertIn('claim_recovered', logs.getvalue())
+        self.assertEqual([m['reply_to'] for m in self.tg.sent if m['chat'] == 1],
+                         [1, 2, 3] if new_messages else [1, 2])
+        self.assertEqual(self.store.waiting(-1, 10), [])
+
+    def test_parked_sender_recovers_during_idle_poll(self):
+        self.check_parked_recovery(False)
+
+    def test_parked_sender_recovers_on_new_traffic(self):
+        self.check_parked_recovery(True)
+
+    def test_second_failure_while_replaying_stays_bounded_under_traffic(self):
+        from wolfie import dispatch
+
+        attempts = []
+        self.store.db.create_function('reject', 1, lambda n: attempts.append(n) or n == 2 or len(attempts) <= 3)
+        self.store.db.execute("""CREATE TRIGGER reject BEFORE INSERT ON updates
+            WHEN NEW.id<=2 AND reject(NEW.id) BEGIN SELECT RAISE(ABORT,'outage'); END""")
+        dispatcher = dispatch.Dispatcher(self.bot.handle, workers=1)
+        self.addCleanup(dispatcher.close, 1)
+
+        def submit(user):
+            item = self.message('/forget', user=user, chat=user)
+            self.store.enqueue(item, user)
+            dispatcher.submit(item)
+
+        with patch('wolfie.dispatch.time.sleep'):
+            with dispatcher.changed:
+                submit(1)
+                submit(1)
+                self.assertTrue(dispatcher.changed.wait_for(lambda: 1 in dispatcher.held, 2))
+            submit(2)
+            with dispatcher.changed:
+                self.assertTrue(dispatcher.changed.wait_for(lambda: not dispatcher.pending and 2 in attempts, 2))
+                self.assertGreater(dispatcher.held[1].due, dispatch.time.monotonic())
+            for _ in range(5):
+                submit(2)
+            self.assertEqual(dispatcher.close(2), 0)
+        self.assertEqual(attempts, [1, 1, 1, 1, 2])
+        self.assertEqual([m['chat'] for m in self.tg.sent].count(2), 6)
+        self.assertEqual([u['update_id'] for u in self.store.waiting(-1, 10)], [2])
+
+    def test_malformed_updates_keep_only_id_and_do_not_interrupt_polling(self):
+        import io
+        from contextlib import redirect_stdout
+
+        malformed = self.message(None, chat=1, title='private words')
+        original = self.message('private words', chat=1)['message']
+        original['reply_markup'] = {'inline_keyboard': [[{'callback_data': 'fb:up:1'}]]}
+        button = {'update_id': 2, 'callback_query': {'from': {'id': 1}, 'id': '123',
+                  'message': original, 'data': '/events'}}
+        good = self.message('/forget', chat=1)
+        with (patch.object(self.store, 'enqueue', wraps=self.store.enqueue) as save,
+              redirect_stdout(io.StringIO()) as logs):
+            self.assertEqual(self.run_poll([malformed, button, good]), [0, 4])
+        self.assertEqual([c.args[0] for c in save.call_args_list[:2]], [{'update_id': 1}, {'update_id': 2}])
+        self.assertNotIn('private words', logs.getvalue())
+        self.assertEqual([(row['update_id'], row['error_type'])
+                          for row in map(json.loads, logs.getvalue().splitlines())],
+                         [(1, 'AttributeError'), (2, 'KeyError')])
+        self.assertEqual([m['reply_to'] for m in self.tg.sent], [3])
+
+    def test_unknown_wallet_result_is_not_replayed(self):
+        from wolfie.wallet import WalletError
+
+        self.activate()
+        self.enable_wallet_faucet()
+        self.wallet.send = Mock(side_effect=WalletError('timeout', uncertain=True))
+        drop = self.message('/faucet 0x' + '1' * 40, user=2)
+        self.run_poll([drop, drop])
+        self.run_poll([drop])
+        self.wallet.send.assert_called_once()
+        self.assertEqual(len(self.tg.sent), 1)
+        self.assertIn('will not retry', self.tg.sent[0]['text'])
+
+    def test_pending_secrets_never_reach_sqlite_or_wal(self):
+        phrase = 'abandon ' * 11 + 'about'
+        secret = self.message(phrase, chat=1)
+        other = self.message('/privacy', chat=1)
+        other['message'].update(caption=phrase, photo=[{'file_id': phrase}],
+                                reply_to_message={'from': {'is_bot': True, 'username': self.bot.username},
+                                                  'text': phrase})
+        button = {'update_id': 3, 'callback_query': {'from': {'id': 1}, 'id': '123',
+                  'message': other['message'], 'data': phrase}}
+        keyboard = {'update_id': 4, 'callback_query': {'from': {'id': 1}, 'id': '124',
+                    'message': other['message'], 'data': '/events'}}
+        other['message']['reply_markup'] = {'inline_keyboard': [[{'text': phrase, 'callback_data': 'fb:up:1'}]]}
+        self.store.db.execute("""CREATE TRIGGER reject BEFORE INSERT ON updates
+            BEGIN SELECT RAISE(ABORT,'reject'); END""")
+        with patch('wolfie.dispatch.time.sleep'):
+            self.run_poll([secret, other, button, keyboard])
+        self.assertEqual(len(self.store.waiting(-1, 10)), 4)
+        self.store.db.execute('PRAGMA wal_checkpoint(PASSIVE)')
+        files = list(Path(self.tmp.name).glob('state.sqlite*'))
+        self.assertTrue(any(f.name.endswith('-wal') for f in files))
+        for file in files:
+            self.assertNotIn(phrase.encode(), file.read_bytes())
+        self.store.db.execute('DROP TRIGGER reject')
+        self.run_poll()
+        self.assertIn('did not send it', self.tg.sent[0]['text'])
+        self.assertEqual(self.prompts, [])
+
+    def test_expiry_and_forget_clear_only_matching_pending_payloads(self):
+        for number, user in enumerate((1, 2, 1), 1):
+            self.store.enqueue({'update_id': number, 'message': {'text': 'private'}}, user)
+        self.store.forget(1, through=1)
+        self.assertEqual([u['update_id'] for u in self.store.waiting(-1, 10)], [2, 3])
+        self.store.db.execute('UPDATE inbox SET created=0 WHERE id=3')
+        self.store.prune()
+        self.assertEqual([u['update_id'] for u in self.store.waiting(-1, 10)], [2])
+        self.assertEqual(self.store.offset(), 4)
+
+    def test_older_admin_lookup_finishing_last_cannot_replace_new_setup(self):
+        import threading
+
+        from wolfie.dispatch import Dispatcher
+        started, release = threading.Event(), threading.Event()
+
+        def member(chat, user):
+            if user == 1:
+                started.set()
+                release.wait(5)
+            return {'status': 'administrator'}
+
+        self.tg.member = member
+        send = self.tg.send
+
+        def sent(*args, **kwargs):
+            send(*args, **kwargs)
+            release.set()
+
+        self.tg.send = sent
+        dispatcher = Dispatcher(self.bot.handle)
+        dispatcher.submit(self.message('/setup', user=1, topic=23))
+        self.assertTrue(started.wait(5))
+        dispatcher.submit(self.message('/setup', user=2, topic=24))
+        self.assertEqual(dispatcher.close(5), 0)
+        self.assertEqual(self.store.binding(-100)['topic'], 24)
+        self.assertEqual([m['topic'] for m in self.tg.sent], [24])
+
     def test_admin_setup_records_dynamic_topic_without_pinning_an_event(self):
         self.bot.handle(self.message('/setup'))
         self.assertEqual(self.store.binding(-100)['event'], 'dynamic')

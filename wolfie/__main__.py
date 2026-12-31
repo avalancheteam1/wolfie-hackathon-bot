@@ -277,7 +277,7 @@ def main():
                               'faucet_window_policy': 'builder_hub_calendar',
                               'event_context_policy': 'per_user_active_hackathon',
                               'faucet_cap_scope': 'per_event'}), flush=True)
-            poll(tg, store, dispatcher, stop)
+            poll(tg, store, dispatcher, stop, username=bot.username, allowed_chats=allowed)
         finally:
             unfinished = dispatcher.close()
             if unfinished:

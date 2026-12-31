@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+import sqlite3
 import threading
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -11,8 +12,10 @@ from urllib.parse import urlsplit
 
 from .clients import DEFAULT_BASE, DEFAULT_PROVIDER_NAME, MODEL, ServiceError
 from .core import GENERAL_EVENT, BudgetExceeded, FaucetLimit
+from .dispatch import ClaimFailed
 from .event_calendar import EVENTS_URL, BuilderHubCalendar, CalendarUnavailable
 from .formatting import render
+from .inbox import QUOTE_CHARS, mentioned, wolfie_text
 from .questions import is_event_question, needs_private_help, should_search_docs
 from .readiness import (
     MISSING,
@@ -48,7 +51,6 @@ Academy also documents test-token access through a Builder Hub account:
 https://build.avax.network/academy/avalanche-l1/avalanche-fundamentals/04-creating-an-l1/02a-claim-testnet-tokens'''
 
 TYPING_SECONDS = 4
-QUOTE_CHARS = 1500
 README_EXCERPT_CHARS = 6000
 READY_PRIVATE = 'I check projects in private help. Open it and send /ready https://github.com/owner/repo'
 STALE_BUTTON = ('That button is for a hackathon that is not your current one, or that I can’t confirm right now. '
@@ -68,6 +70,7 @@ UNVERIFIED = ('I could not verify the Builder Hub hackathons, so I can’t confi
               'Please try again shortly.')
 
 PRIVACY = '''Wolfie is a separate Team1 hackathon bot. Questions in its group topic are public; DM conversations stay separate from group replies and other participants.
+While a request waits, Wolfie saves routing IDs, screened text, quoted Wolfie context or button data locally to recover after a restart. It removes the pending copy when processing starts or at the first cleanup after seven days. /forget also clears your earlier pending data. Detected secrets are excluded.
 For AI answers, your question, recent conversation, any message of mine you reply to and relevant public documentation are sent to Experiential Labs to run DeepSeek V4 Flash. On the current free route this model is advertised as zero-data-retention enforceable; provider retention rules are separate from Wolfie's own storage. Local conversation history expires after seven days; /forget deletes yours now. The 👍, 👎 and “It failed” buttons store only your vote, the answer ID, the event, your user ID and the time, with no message text; /forget deletes your votes. We retain minimal usage and update IDs to enforce the event budget. Test-AVAX requests retain your Telegram user ID, destination address, amount, status and transaction hash to prevent duplicate drops and audit the event pool; /forget does not delete those transaction records.
 Your hackathon choice is saved per user and group so it also applies in linked DMs; /events changes it and /forget removes it; it is also cleared once the calendar shows that hackathon has ended. AI help also works when no hackathon is confirmed: it gets no event details, and that history is kept apart from event conversations. We check Builder Hub's public calendar for active hackathons without sending participant details. Documentation lookup may query Avalanche Builder Hub using selected public technical topic names. Your raw code, messages, URLs and personal identifiers are not forwarded to that lookup service.
 /ready saves your repository name, Fuji contract address and chosen track for each hackathon; /forget deletes them. To check them, GitHub receives the repository name and the public Fuji RPC receives the contract address, with no Telegram identity. An excerpt of your README and the names of the top-level files go to the AI only when you press “Draft README steps”.
@@ -258,17 +261,6 @@ class Bot:
         return [shortcuts,
                 [{'text': 'Private coding help',
                   'url': f'https://t.me/{self.username}?start={binding["token"]}'}]]
-
-    def wolfie_text(self, message: dict, topic):
-        """Text of the Wolfie message being replied to, if this is such a reply."""
-        quoted = message.get('reply_to_message') or {}
-        author = quoted.get('from') or {}
-        if not author.get('is_bot') or str(author.get('username', '')).casefold() != self.username.casefold():
-            return None
-        # Ordinary forum messages also "reply" to the message that created their topic.
-        if 'forum_topic_created' in quoted or (topic is not None and quoted.get('message_id') == topic):
-            return None
-        return quoted.get('text') or None
 
     def shared_card(self, message: dict, binding: dict, command: str, content: str, callback=None):
         """Publish once per topic, then edit/link that same message across clicks and restarts."""
@@ -535,7 +527,11 @@ class Bot:
         reply(answer, [feedback_row(usage_id), *buttons], spans)
 
     def handle(self, update: dict):
-        if not self.store.claim(update['update_id']):
+        try:
+            claimed = self.store.claim(update['update_id'])
+        except sqlite3.Error as exc:
+            raise ClaimFailed(self.store) from exc
+        if not claimed:
             return
         callback = update.get('callback_query')
         ready = None  # (action, event) of a button under a /ready reply.
@@ -605,8 +601,9 @@ class Bot:
             if member.get('status') not in ('creator', 'administrator'):
                 reply('A group admin needs to activate Wolfie in this topic.')
                 return
-            self.store.bind(chat['id'], topic, 'dynamic')
-            binding = self.store.binding(chat['id'])
+            binding = self.store.setup(chat['id'], topic, message['message_id'])
+            if not binding:
+                return
             reply('I’m Wolfie, your Avalanche/Team1 hackathon companion. '
                   f'Tag @{self.username} or reply to one of my messages to ask about our tracks '
                   'or building on Avalanche here. '
@@ -619,18 +616,18 @@ class Bot:
         binding = self.store.dm_binding(user) if private else self.store.binding(chat['id'])
         if not private and (not binding or binding['topic'] != topic):
             return
-        quoted = self.wolfie_text(message, topic)
+        quoted = wolfie_text(message, topic, self.username)
         # Other untagged group chatter is ignored. Everything else is screened here, before
         # any command can pass text to the model, documentation lookup or storage.
-        if not private and not command.startswith('/') and quoted is None and not re.search(
-                rf'(?<![A-Za-z0-9_])@{re.escape(self.username)}(?![A-Za-z0-9_])', text, re.IGNORECASE):
+        if (not private and not message.get('secret_warning') and not command.startswith('/')
+                and quoted is None and not mentioned(text, self.username)):
             return
-        if contains_secret(text):
+        if message.get('secret_warning') or contains_secret(text):
             start = SECRET_REPLY.index(KEYSTORE_COMMAND)
             reply(SECRET_REPLY, spans=[('code', start, start + len(KEYSTORE_COMMAND), None)])
             return
         if command == '/forget':
-            self.store.forget(user)
+            self.store.forget(user, update['update_id'])
             reply('Your local conversation history, feedback votes, saved projects and DM event association '
                   'have been deleted. '
                   'Usage records remain for the budget. Reopen private help from the event topic to continue.')

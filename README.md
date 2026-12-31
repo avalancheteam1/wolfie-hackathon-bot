@@ -10,10 +10,14 @@ An Avalanche/Team1 hackathon companion for Telegram, with dynamic event selectio
 - Keeps helping between hackathons, or when the calendar cannot be verified, without any event details.
 - Automatically uses the sole active hackathon; asks each participant to choose when several are running. `/events` changes the choice.
 - Remembers each participant's choice across their group and linked DMs. Tracks, submission guidance, conversation history and faucet eligibility follow that event.
-- Responds to explicit commands, buttons, exact bot mentions and replies to its own messages in approved group topics. Other group messages are ignored. The text of a replied-to Wolfie message (up to 1,500 characters) goes to the model as untrusted context and is not stored.
+- Responds to explicit commands, buttons, exact bot mentions and replies to its own messages in approved group topics. Other group messages are ignored. The text of a replied-to Wolfie message (up to 1,500 characters) goes to the model as untrusted context and is not saved in conversation history.
 - Provides coding help through an env-configurable OpenAI-compatible LLM provider (defaults to DeepSeek V4 Flash on Experiential Labs), with a persistent budget (default $50 global, optional per-event cap) and per-user limits.
 - Tells a team what is missing before they submit, with `/ready`.
 - Offers one 0.1 Fuji AVAX drop per user and destination address per hackathon, from a **5 AVAX pool for each hackathon**, shared by its participants.
+
+Wolfie saves requests in a local SQLite inbox before acknowledging them to Telegram. Pending entries contain routing IDs, screened message text, up to 1,500 characters of quoted Wolfie context, button data or attachment indicators as needed. Captions, files and unrelated group chatter are excluded. Detected secrets are omitted; a flagged request keeps only routing information and a warning flag. Processing removes the pending copy atomically with the update claim. Unclaimed entries replay on restart and expire at the first cleanup after seven days. `/forget` clears the sender’s earlier pending content. Update IDs remain for duplicate protection. Backups may retain older copies.
+
+If a crash interrupts a claimed request, Wolfie does not retry it because a reply or transfer may already have gone through. See [recovery and rollback](docs/OPERATIONS.md#concurrency-and-stopping). When administrators run `/setup` concurrently, the latest authorized message in that chat determines the topic.
 
 **Never paste secrets or rely on Wolfie to catch them.** Wolfie checks messages and commands before sending them to the model, looking up documentation or saving history. If it finds a likely secret, it stops and explains how to use Foundry's encrypted keystore.
 

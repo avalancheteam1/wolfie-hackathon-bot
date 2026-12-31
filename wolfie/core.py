@@ -107,6 +107,9 @@ class Store:
             CREATE TABLE IF NOT EXISTS dm(user INTEGER PRIMARY KEY, chat INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS event_choices(user INTEGER NOT NULL, chat INTEGER NOT NULL,
                 event TEXT NOT NULL, explicit INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user,chat));
+            CREATE TABLE IF NOT EXISTS inbox(id INTEGER PRIMARY KEY, user INTEGER,
+                payload TEXT, created REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS setup_order(chat INTEGER PRIMARY KEY, message INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS updates(id INTEGER PRIMARY KEY, created REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY, scope TEXT NOT NULL,
                 user INTEGER NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, created REAL NOT NULL);
@@ -193,6 +196,23 @@ class Store:
                         (chat, topic, event, secrets.token_urlsafe(18)))
 
     @_locked
+    def setup(self, chat: int, topic: int, message: int):
+        """Telegram message IDs order authorized setup commands within a chat."""
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            changed = self.db.execute("""INSERT INTO setup_order VALUES(?,?) ON CONFLICT(chat)
+                DO UPDATE SET message=excluded.message WHERE message < excluded.message""",
+                                      (chat, message)).rowcount
+            if changed:
+                self.bind(chat, topic, 'dynamic')
+            self.db.execute('COMMIT')
+        except Exception:
+            if self.db.in_transaction:
+                self.db.execute('ROLLBACK')
+            raise
+        return self.binding(chat) if changed else None
+
+    @_locked
     def binding(self, chat: int):
         row = self.db.execute('SELECT * FROM bindings WHERE chat=?', (chat,)).fetchone()
         return dict(row) if row else None
@@ -231,13 +251,50 @@ class Store:
         return self.binding(row['chat']) if row else None
 
     @_locked
+    def enqueue(self, update: dict, user: int | None):
+        number = update['update_id']
+        inserted = self.db.execute("""INSERT INTO inbox(id,user,payload,created)
+            SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM updates WHERE id=?)
+            ON CONFLICT(id) DO NOTHING""",
+            (number, user, json.dumps(update), time.time(), number)).rowcount
+        if not inserted and not self.db.execute("""SELECT 1 FROM updates WHERE id=?
+                UNION ALL SELECT 1 FROM inbox WHERE id=?""", (number, number)).fetchone():
+            raise sqlite3.IntegrityError('Inbox write ignored')
+        return inserted == 1
+
+    @_locked
+    def waiting(self, after: int, limit: int):
+        rows = self.db.execute("""SELECT payload FROM inbox WHERE id>? AND payload IS NOT NULL
+            ORDER BY id LIMIT ?""", (after, limit))
+        return [json.loads(row[0]) for row in rows]
+
+    @_locked
+    def waiting_for(self, user: int | None, through: int):
+        row = self.db.execute("""SELECT payload FROM inbox
+            WHERE user IS ? AND id<=? AND payload IS NOT NULL ORDER BY id LIMIT 1""", (user, through)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    @_locked
     def claim(self, update: int):
-        cursor = self.db.execute('INSERT OR IGNORE INTO updates VALUES(?,?)', (update, time.time()))
-        return cursor.rowcount == 1
+        # The durable claim is the point of no return, before any external effect.
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            cursor = self.db.execute('INSERT INTO updates VALUES(?,?) ON CONFLICT(id) DO NOTHING',
+                                     (update, time.time()))
+            if not cursor.rowcount and not self.db.execute('SELECT 1 FROM updates WHERE id=?', (update,)).fetchone():
+                raise sqlite3.IntegrityError('Claim ignored')
+            self.db.execute('DELETE FROM inbox WHERE id=?', (update,))
+            self.db.execute('COMMIT')
+            return cursor.rowcount == 1
+        except Exception:
+            if self.db.in_transaction:
+                self.db.execute('ROLLBACK')
+            raise
 
     @_locked
     def offset(self):
-        return self.db.execute('SELECT COALESCE(MAX(id)+1,0) FROM updates').fetchone()[0]
+        return self.db.execute("""SELECT MAX(COALESCE((SELECT MAX(id)+1 FROM updates),0),
+            COALESCE((SELECT MAX(id)+1 FROM inbox),0))""").fetchone()[0]
 
     @_locked
     def budget(self):
@@ -395,7 +452,12 @@ class Store:
 
     @_locked
     def prune(self):
-        self.db.execute('DELETE FROM history WHERE created<?', (time.time() - 7 * 86400,))
+        cutoff = time.time() - 7 * 86400
+        self.db.execute('DELETE FROM history WHERE created<?', (cutoff,))
+        expired = self.db.execute('''UPDATE inbox SET user=NULL,payload=NULL
+            WHERE created<? AND payload IS NOT NULL''', (cutoff,)).rowcount
+        if expired:
+            print(json.dumps({'status': 'inbox_expired', 'count': expired}), flush=True)
 
     @_locked
     def history(self, scope: str):
@@ -441,7 +503,10 @@ class Store:
                         (user, event, repo, contract, track, time.time()))
 
     @_locked
-    def forget(self, user: int):
+    def forget(self, user: int, through: int | None = None):
+        # Keep later commands already delivered in the same poll.
+        self.db.execute("""UPDATE inbox SET user=NULL,payload=NULL
+            WHERE user=? AND (? IS NULL OR id<=?)""", (user, through, through))
         self.db.execute('DELETE FROM projects WHERE user=?', (user,))
         self.db.execute('DELETE FROM history WHERE user=?', (user,))
         self.db.execute('DELETE FROM dm WHERE user=?', (user,))
