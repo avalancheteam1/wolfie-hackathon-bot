@@ -2,15 +2,21 @@
 
 import json
 import re
+import sqlite3
 import threading
 import time
 from collections import deque
 
 from .clients import ServiceError
+from .inbox import prepare
 
 WORKERS = 8
 MAX_PENDING = 100
 DRAIN_SECONDS = 90
+
+
+class ClaimFailed(Exception):
+    """Only raised before a handler can have external effects."""
 
 
 class Interrupted(BaseException):
@@ -59,6 +65,7 @@ class Dispatcher:
         self.handle, self.limit = handle, limit
         self.queues: dict = {}  # sender -> waiting updates; present while that sender has work
         self.ready: deque = deque()  # senders with work and no worker on them
+        self.held: set = set()  # failed claim; leave this sender in SQLite until restart
         self.pending = 0  # accepted and not finished
         self.dropping = False  # a faucet request is running
         self.closed = False
@@ -70,6 +77,8 @@ class Dispatcher:
     def submit(self, update: dict):
         key = sender(update)
         with self.changed:
+            if key in self.held:
+                return
             if key not in self.queues:
                 self.queues[key] = deque()
                 self.ready.append(key)
@@ -106,8 +115,18 @@ class Dispatcher:
                 update = self.queues[key].popleft()
                 drop = is_drop(update)
                 self.dropping = self.dropping or drop
+            hold = False
             try:
-                self.handle(update)
+                for delay in (0.25, 1, None):
+                    try:
+                        self.handle(update)
+                        break
+                    except ClaimFailed:
+                        hold = delay is None
+                        print(json.dumps({'status': 'claim_held' if hold else 'claim_retry',
+                                          'update_id': update['update_id']}), flush=True)
+                        if delay is not None:
+                            time.sleep(delay)
             except Exception as exc:  # noqa: BLE001 - a worker must survive anything
                 # Claims and unknown reservations remain durable; never retry blind.
                 # One write per line, so parallel workers cannot interleave output.
@@ -118,17 +137,32 @@ class Dispatcher:
                     self.pending -= 1
                     if drop:
                         self.dropping = False
-                    if self.queues[key]:
+                    if hold:
+                        self.held.add(key)
+                        self.pending -= len(self.queues.pop(key))
+                    elif self.queues[key]:
                         self.ready.append(key)  # Back of the line, behind other users.
                     else:
                         del self.queues[key]
                     self.changed.notify_all()
 
 
-def poll(telegram, store, dispatcher: Dispatcher, stop: Stop):
-    """Long-poll until stopped. Accepting an update is what acknowledges it, at the next poll."""
-    # Workers claim out of order, so the stored offset is read only once, at start.
+def poll(telegram, store, dispatcher: Dispatcher, stop: Stop, *, username='', allowed_chats=None):
+    """Acknowledge only updates already durable in the inbox or claim ledger."""
+    store.prune()
     offset = store.offset()
+    after = -1
+    while not stop.requested:
+        room = dispatcher.room(timeout=0.2)
+        if not room:
+            continue
+        batch = store.waiting(after, room)
+        if not batch:
+            break
+        for update in batch:
+            dispatcher.submit(update)
+            after = update['update_id']
+
     failures = 0
     try:
         while not stop.requested:
@@ -141,14 +175,18 @@ def poll(telegram, store, dispatcher: Dispatcher, stop: Stop):
                     'offset': offset, 'timeout': 25, 'limit': min(20, room),
                     'allowed_updates': ['message', 'callback_query']}, 35)
                 for update in updates:
+                    saved = prepare(update, username, allowed_chats)
+                    if store.enqueue(saved, sender(saved)):
+                        dispatcher.submit(saved)
                     offset = update['update_id'] + 1
-                    dispatcher.submit(update)
-                failures = 0
                 store.prune()
-            except ServiceError as exc:
+                failures = 0
+            except (ServiceError, sqlite3.Error) as exc:
                 failures += 1
-                print(json.dumps({'status': 'poll_error', 'attempt': failures}) + '\n', end='', flush=True)
-                delay = max(min(2 ** min(failures, 5), 30), min(exc.retry_after or 0, 3600))
+                status = 'poll_error' if isinstance(exc, ServiceError) else 'inbox_error'
+                print(json.dumps({'status': status, 'attempt': failures}) + '\n', end='', flush=True)
+                retry_after = exc.retry_after if isinstance(exc, ServiceError) else None
+                delay = max(min(2 ** min(failures, 5), 30), min(retry_after or 0, 3600))
                 stop.interruptibly(time.sleep, delay)
     except Interrupted:
         pass  # Nothing returned by an interrupted poll was accepted or acknowledged.

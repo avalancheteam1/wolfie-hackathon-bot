@@ -43,7 +43,13 @@ Different participants are served in parallel by eight workers; one participant'
 
 SIGTERM or Ctrl-C ends the long poll, finishes the accepted updates and then closes the database, waiting at most 90 seconds. If work is still running then, Wolfie logs how many updates are unfinished and exits. The Compose `stop_grace_period` leaves room for this.
 
-Accepted limit: after a hard crash, a `SIGKILL` or an expired stop limit, updates that were received but not started are lost, because Telegram already counts them as delivered. A normal stop does not lose them. Ask again if Wolfie never answered; no update is processed twice.
+Before advancing the Telegram offset, Wolfie commits each screened request to SQLite. On `inbox_error`, check database permissions, space and locks. Wolfie polls again from the unsaved update with exponential backoff (2–30 seconds). A persistent inability to save blocks acknowledgment, so repair it promptly while Telegram still holds the updates.
+
+On startup Wolfie queues unclaimed requests in order before polling. A failed claim retries after 0.25 and 1 second (`claim_retry`). On the third failure, `claim_held` leaves that sender’s queue in SQLite until restart. Other participants continue. Repair the database and restart before the seven-day cleanup deadline. `inbox_expired` reports how many pending requests expired. Only the update ID and timestamp remain after expiry.
+
+A successful claim deletes the pending copy in the same transaction. An interruption after this point can leave a request unanswered. Never automatically repeat a send with an unknown outcome. Check the wallet before taking action on an uncertain drop.
+
+The inbox and setup ordering tables are additive. Before rolling back, stop intake and drain the worker. Check `SELECT COUNT(*) FROM inbox WHERE payload IS NOT NULL;` on the stopped database. Older builds can open it but ignore waiting requests. Resolve any backlog with the newer build first.
 
 ## Back up and restore
 
