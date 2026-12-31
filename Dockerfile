@@ -1,6 +1,6 @@
 # Node 24 satisfies the engines of the locked wallet packages (highest floor: 22.12).
 # Both stages use the same Debian release so the copied node binary matches its libraries.
-FROM node:24-trixie-slim AS wallet
+FROM node:26-trixie-slim AS wallet
 WORKDIR /build
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
