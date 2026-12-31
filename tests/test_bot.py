@@ -203,6 +203,106 @@ class BotTests(unittest.TestCase):
         self.assertEqual(self.tg.sent[2]['text'], self.bot.privacy_text())
         self.assertEqual(self.store.waiting(-1, 10), [])
 
+    def check_parked_recovery(self, new_messages):
+        import io
+        import threading
+        from contextlib import redirect_stdout
+
+        from wolfie import dispatch
+
+        self.store.db.execute("""CREATE TRIGGER reject BEFORE INSERT ON updates
+            WHEN NEW.id=1 BEGIN SELECT RAISE(ABORT,'outage'); END""")
+        stop = dispatch.Stop()
+        dispatcher = dispatch.Dispatcher(self.bot.handle, workers=1)
+        self.addCleanup(dispatcher.close, 1)
+        first = [self.message('/forget', chat=1), self.message('/privacy', chat=1)]
+        later = [self.message('/forget', chat=1), self.message('/forget', user=2, chat=2)]
+        sent = threading.Event()
+        send = self.tg.send
+
+        def record(*args, **kwargs):
+            send(*args, **kwargs)
+            if len(self.tg.sent) == (4 if new_messages else 2):
+                sent.set()
+
+        def restored():
+            with dispatcher.changed:
+                self.assertTrue(dispatcher.changed.wait_for(lambda: 1 in dispatcher.held, 2))
+            self.store.db.execute('DROP TRIGGER reject')
+            return later if new_messages else []
+
+        def idle():
+            self.assertTrue(sent.wait(2), 'sender did not recover during the long poll')
+            stop()
+
+        self.tg.send = record
+        steps = iter([lambda: first, restored, idle])
+        with (patch.object(dispatch, 'RETRY_SECONDS', 30 if new_messages else 0.05),
+              patch('wolfie.dispatch.time.sleep'), redirect_stdout(io.StringIO()) as logs):
+            dispatch.poll(Mock(call=lambda *args: next(steps)()), self.store, dispatcher, stop)
+            self.assertEqual(dispatcher.close(2), 0)
+        self.assertIn('claim_recovered', logs.getvalue())
+        self.assertEqual([m['reply_to'] for m in self.tg.sent if m['chat'] == 1],
+                         [1, 2, 3] if new_messages else [1, 2])
+        self.assertEqual(self.store.waiting(-1, 10), [])
+
+    def test_parked_sender_recovers_during_idle_poll(self):
+        self.check_parked_recovery(False)
+
+    def test_parked_sender_recovers_on_new_traffic(self):
+        self.check_parked_recovery(True)
+
+    def test_second_failure_while_replaying_stays_bounded_under_traffic(self):
+        from wolfie import dispatch
+
+        attempts = []
+        self.store.db.create_function('reject', 1, lambda n: attempts.append(n) or n == 2 or len(attempts) <= 3)
+        self.store.db.execute("""CREATE TRIGGER reject BEFORE INSERT ON updates
+            WHEN NEW.id<=2 AND reject(NEW.id) BEGIN SELECT RAISE(ABORT,'outage'); END""")
+        dispatcher = dispatch.Dispatcher(self.bot.handle, workers=1)
+        self.addCleanup(dispatcher.close, 1)
+
+        def submit(user):
+            item = self.message('/forget', user=user, chat=user)
+            self.store.enqueue(item, user)
+            dispatcher.submit(item)
+
+        with patch('wolfie.dispatch.time.sleep'):
+            with dispatcher.changed:
+                submit(1)
+                submit(1)
+                self.assertTrue(dispatcher.changed.wait_for(lambda: 1 in dispatcher.held, 2))
+            submit(2)
+            with dispatcher.changed:
+                self.assertTrue(dispatcher.changed.wait_for(lambda: not dispatcher.pending and 2 in attempts, 2))
+                self.assertGreater(dispatcher.held[1].due, dispatch.time.monotonic())
+            for _ in range(5):
+                submit(2)
+            self.assertEqual(dispatcher.close(2), 0)
+        self.assertEqual(attempts, [1, 1, 1, 1, 2])
+        self.assertEqual([m['chat'] for m in self.tg.sent].count(2), 6)
+        self.assertEqual([u['update_id'] for u in self.store.waiting(-1, 10)], [2])
+
+    def test_malformed_updates_keep_only_id_and_do_not_interrupt_polling(self):
+        import io
+        from contextlib import redirect_stdout
+
+        malformed = self.message(None, chat=1, title='private words')
+        original = self.message('private words', chat=1)['message']
+        original['reply_markup'] = {'inline_keyboard': [[{'callback_data': 'fb:up:1'}]]}
+        button = {'update_id': 2, 'callback_query': {'from': {'id': 1}, 'id': '123',
+                  'message': original, 'data': '/events'}}
+        good = self.message('/forget', chat=1)
+        with (patch.object(self.store, 'enqueue', wraps=self.store.enqueue) as save,
+              redirect_stdout(io.StringIO()) as logs):
+            self.assertEqual(self.run_poll([malformed, button, good]), [0, 4])
+        self.assertEqual([c.args[0] for c in save.call_args_list[:2]], [{'update_id': 1}, {'update_id': 2}])
+        self.assertNotIn('private words', logs.getvalue())
+        self.assertEqual([(row['update_id'], row['error_type'])
+                          for row in map(json.loads, logs.getvalue().splitlines())],
+                         [(1, 'AttributeError'), (2, 'KeyError')])
+        self.assertEqual([m['reply_to'] for m in self.tg.sent], [3])
+
     def test_unknown_wallet_result_is_not_replayed(self):
         from wolfie.wallet import WalletError
 

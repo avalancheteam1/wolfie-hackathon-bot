@@ -45,7 +45,9 @@ SIGTERM or Ctrl-C ends the long poll, finishes the accepted updates and then clo
 
 Before advancing the Telegram offset, Wolfie commits each screened request to SQLite. On `inbox_error`, check database permissions, space and locks. Wolfie polls again from the unsaved update with exponential backoff (2–30 seconds). A persistent inability to save blocks acknowledgment, so repair it promptly while Telegram still holds the updates.
 
-On startup Wolfie queues unclaimed requests in order before polling. A failed claim retries after 0.25 and 1 second (`claim_retry`). On the third failure, `claim_held` leaves that sender’s queue in SQLite until restart. Other participants continue. Repair the database and restart before the seven-day cleanup deadline. `inbox_expired` reports how many pending requests expired. Only the update ID and timestamp remain after expiry.
+On startup Wolfie queues unclaimed requests in order before polling. A failed claim retries after 0.25 and 1 second (`claim_retry`). On the third failure, `claim_held` parks that sender’s queue in SQLite. Other participants continue. Wolfie retries automatically after 30 seconds, doubling the interval up to five minutes. A successful save or claim can trigger one early attempt. On `claim_recovered`, Wolfie resumes that sender’s requests in order. Check persistent failures and repair storage before the seven-day cleanup deadline. `inbox_expired` reports how many pending requests expired. Only the update ID and timestamp remain after expiry.
+
+If parsing fails, `prepare_error` logs only the update ID and error type. Wolfie records the ID without the malformed content and continues to the next request.
 
 A successful claim deletes the pending copy in the same transaction. An interruption after this point can leave a request unanswered. Never automatically repeat a send with an unknown outcome. Check the wallet before taking action on an uncertain drop.
 

@@ -530,7 +530,7 @@ class Bot:
         try:
             claimed = self.store.claim(update['update_id'])
         except sqlite3.Error as exc:
-            raise ClaimFailed from exc
+            raise ClaimFailed(self.store) from exc
         if not claimed:
             return
         callback = update.get('callback_query')

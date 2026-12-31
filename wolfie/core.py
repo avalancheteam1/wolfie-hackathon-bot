@@ -269,6 +269,12 @@ class Store:
         return [json.loads(row[0]) for row in rows]
 
     @_locked
+    def waiting_for(self, user: int | None, through: int):
+        row = self.db.execute("""SELECT payload FROM inbox
+            WHERE user IS ? AND id<=? AND payload IS NOT NULL ORDER BY id LIMIT 1""", (user, through)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    @_locked
     def claim(self, update: int):
         # The durable claim is the point of no return, before any external effect.
         self.db.execute('BEGIN IMMEDIATE')
