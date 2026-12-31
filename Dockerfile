@@ -5,7 +5,7 @@ WORKDIR /build
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
-FROM python:3.14-slim-trixie
+FROM python:3.15-slim-trixie
 RUN useradd --uid 10001 --create-home wolfie
 WORKDIR /app
 COPY --from=wallet /usr/local/bin/node /usr/local/bin/node
